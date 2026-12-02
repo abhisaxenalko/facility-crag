@@ -4,7 +4,7 @@ A multi-tenant enterprise app that gives facility technicians grounded, step-by-
 
 - Plan: [docs/PLAN.md](docs/PLAN.md)
 - Architecture, one doc per layer with diagrams: [docs/architecture](docs/architecture/README.md)
-- Deploying to Azure, step by step for someone new to Azure: [docs/architecture/09-deploy-to-azure.md](docs/architecture/09-deploy-to-azure.md)
+- Deploying to Azure, step by step for someone new to Azure: [docs/architecture/09-deploy-to-azure.md](docs/architecture/09-deploy-to-azure.md), or nearly free on your laptop with Azure free tiers: [10-free-tier-azure.md](docs/architecture/10-free-tier-azure.md)
 - Front end: [apps/web](apps/web) (React, TypeScript, Vite, Fluent UI, MSAL)
 - API and ingestion workers: `apps/api` (Phase 2, Python: FastAPI + LangGraph)
 

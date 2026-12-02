@@ -9,6 +9,8 @@ This guide takes the app from "runs on my laptop" (`APP_MODE=local`) to a workin
 | **Time** | About half a day the first time, mostly waiting for resources and permissions |
 | **Not covered here** | Private networking, Front Door/WAF, API Management, infrastructure as code and CI/CD. They're the second release, described in [08](08-infrastructure-and-operations.md) and summarised in [step 18](#step-18--harden-for-production) |
 
+> **On a budget?** [10 · Free-tier Azure setup](10-free-tier-azure.md) runs the app on your laptop against free-tier Azure services for about $0 plus Azure OpenAI tokens.
+
 > **How to read the commands.** Commands are **Bash**, written for **Azure Cloud Shell**, which runs in the browser with every tool pre-installed. Lines that start with `#` are comments. Anything in `<angle brackets>` is a value you replace. Run the commands in order: later steps use variables saved by earlier ones.
 
 ---

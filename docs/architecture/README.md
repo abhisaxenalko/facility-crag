@@ -15,6 +15,7 @@ This folder documents the system **one layer per file**. Each file explains how 
 | 07 | [Data and storage](07-data-and-storage.md) | Cosmos DB containers, Blob layout, search index schema, retention |
 | 08 | [Azure infrastructure and operations](08-infrastructure-and-operations.md) | Deployment topology, networking, Managed Identity RBAC, CI/CD, observability |
 | 09 | [**Deploying to Azure (step-by-step guide)**](09-deploy-to-azure.md) | For a lead new to Azure: every resource, role assignment, app registration and setting, with commands, checks and troubleshooting |
+| 10 | [Free-tier Azure setup](10-free-tier-azure.md) | Near-zero-cost variant: app on your laptop signed in with `az login`, Azure AI and data services on free tiers |
 
 The product plan, phases and risks are in [../PLAN.md](../PLAN.md).
 

@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     azure_search_endpoint: str = ""
     azure_search_index: str = "fm-knowledge"
     azure_search_semantic_config: str = "default"
+    # The Free tier has no semantic ranker. False = plain hybrid (BM25 + vector, RRF-fused) ranking.
+    azure_search_semantic_ranker: bool = True
 
     # Data
     cosmos_endpoint: str = ""

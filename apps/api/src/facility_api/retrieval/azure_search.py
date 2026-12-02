@@ -1,9 +1,11 @@
-"""Azure AI Search knowledge store: hybrid (BM25 + vector) with the semantic ranker.
+"""Azure AI Search knowledge store: hybrid (BM25 + vector), reranked by the semantic ranker when enabled.
 
 Index fields (see infra/search-index.json): id, tenantId (filterable), documentId (filterable),
 title, content, page, sourceUri, siteIds (Collection, filterable), assetTypes (Collection, filterable),
 contentVector (3072 dims for text-embedding-3-large).
 """
+
+from typing import Any
 
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.search.documents.aio import SearchClient
@@ -30,6 +32,13 @@ def build_filter(tenant: Tenant, scope: SearchScope) -> str:
     return " and ".join(parts)
 
 
+def ranking_options(settings: Settings) -> dict[str, Any]:
+    """Semantic reranking on paid tiers. The Free tier rejects semantic queries, so it can be switched off."""
+    if not settings.azure_search_semantic_ranker:
+        return {}
+    return {"query_type": "semantic", "semantic_configuration_name": settings.azure_search_semantic_config}
+
+
 class AzureSearchKnowledgeStore:
     def __init__(self, settings: Settings, credential: AsyncTokenCredential, embedder: Embedder) -> None:
         self._settings = settings
@@ -54,8 +63,7 @@ class AzureSearchKnowledgeStore:
             search_text=query,
             vector_queries=[VectorizedQuery(vector=vector, k_nearest_neighbors=50, fields="contentVector")],
             filter=build_filter(tenant, scope),
-            query_type="semantic",
-            semantic_configuration_name=self._settings.azure_search_semantic_config,
+            **ranking_options(self._settings),
             top=top_k,
             select=["id", "documentId", "title", "content", "page", "sourceUri"],
         )
