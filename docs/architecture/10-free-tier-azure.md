@@ -2,6 +2,8 @@
 
 This is the **low-cost** way to run FacilityAssist against **real** Azure AI services. It's meant for learning, demos and development. The API, worker and React app run **on your laptop** and sign in to Azure **as you** (`az login`). The data and AI services run in Azure on their **free tiers**.
 
+**Don't want to run it locally?** [Section 4](#4-deploy-it-instead-still-nearly-free) hosts the same setup in Azure, using scale-to-zero Container Apps and a Free Static Web App, for about $5/month plus OpenAI tokens.
+
 It's a variant of the full guide, [09 · Deploying to Azure](09-deploy-to-azure.md). Steps that are identical link there. Everything that differs is written out here.
 
 | | |
@@ -297,7 +299,278 @@ Sign in as `tech1@…onmicrosoft.com`, then run the [09 smoke tests](09-deploy-t
 
 ---
 
-## 4. Troubleshooting (free-tier specific)
+## 4. Deploy it instead (still nearly free)
+
+Prefer not to run anything on your laptop? This section hosts the same free-tier setup **in Azure**: the React app on Static Web Apps (Free plan), the API and worker on Container Apps, set to **scale to zero** when nobody is using them.
+
+```mermaid
+flowchart LR
+    user(["Browser, anywhere"]) -->|"load app"| swa["Static Web App<br/>Free plan"]
+    user -->|"sign in"| entra[["Entra ID"]]
+    user -->|"HTTPS + token"| api
+    user -.->|"upload with SAS"| st
+    subgraph CAE["Container Apps environment (consumption)"]
+        api["ca-fa-api<br/>0.25 vCPU · 0–2 replicas"]
+        wrk["ca-fa-worker<br/>0.5 vCPU · 0–2 replicas<br/>starts when files are queued"]
+    end
+    acr[("Container Registry<br/>Basic")] -.->|"image pull"| api & wrk
+    api --> aoai[["Azure OpenAI"]] & srch[["AI Search Free"]] & cos[["Cosmos DB free tier"]] & st[["Blob Storage"]] & sb[["Service Bus Basic"]]
+    sb --> wrk
+    wrk --> di[["Document Intelligence F0"]] & aoai & srch & cos & st
+```
+
+### What it costs
+
+| Part | Setting | Cost |
+|---|---|---|
+| Static Web App | **Free** plan | $0 |
+| Container Apps (API + worker) | Consumption plan, **min replicas 0**, small sizes | $0 inside the monthly free allowance (about 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests per subscription; check current pricing) |
+| Container Registry | **Basic** | **About $5/month**, the only fixed cost |
+| Log Analytics | Pay-as-you-go | First 5 GB/month free |
+| Managed identities | — | $0 |
+| Data and AI services | Steps 4–9 above | As in [section 2](#2-free-tier-limits-you-will-hit) |
+
+**Why scale to zero matters:** an API that never stops uses up the free Container Apps allowance in about a week, even at 0.25 vCPU. With scale to zero, you only spend it while someone is using the app.
+
+**The trade-off is a cold start.** The first request after about 5 idle minutes waits roughly **15–30 seconds** while a container starts. Later requests are fast. For a demo, open the app a minute early. If the wait is unacceptable, set the API to `--min-replicas 1`. That costs roughly $10–20/month at this size.
+
+### Before you start
+
+Do **steps 1–9 and 11** of section 3: the account and test user, Azure OpenAI, the free-tier services, and the app registrations. Skip step 10 unless you also want to run locally. Step 12's tenant onboarding is still needed. Its commands are repeated in D9 below.
+
+All commands are Bash (Git Bash on Windows, or Azure Cloud Shell). Load your variables first:
+
+```bash
+source ~/fa-free.env
+save() { echo "export $1=\"$2\"" >> ~/fa-free.env; export "$1=$2"; echo "saved $1"; }
+```
+
+### D1 · Names, providers and the Container Apps extension
+
+```bash
+cat >> ~/fa-free.env <<'EOF'
+export LAW=log-fa-$ENV
+export ID_API=id-fa-api
+export ID_WORKER=id-fa-worker
+export ACR=acrfa$UNIQ$ENV
+export CAE=cae-fa-$ENV
+export CA_API=ca-fa-api
+export CA_WORKER=ca-fa-worker
+export SWA=swa-fa-$UNIQ-$ENV
+export SWA_LOC=eastus2          # Static Web Apps regions: westus2, centralus, eastus2, westeurope, eastasia
+export IMAGE_TAG=1.0.0
+EOF
+source ~/fa-free.env
+
+az extension add --name containerapp --upgrade
+for p in Microsoft.App Microsoft.OperationalInsights Microsoft.ContainerRegistry Microsoft.Web Microsoft.ManagedIdentity; do
+  az provider register --namespace $p
+done
+```
+
+### D2 · Log Analytics (container logs)
+
+```bash
+az monitor log-analytics workspace create -g $RG -n $LAW -l $LOC -o none
+save LAW_CUSTOMER_ID "$(az monitor log-analytics workspace show -g $RG -n $LAW --query customerId -o tsv)"
+```
+
+Application Insights is optional here. To add it, follow [09 step 1](09-deploy-to-azure.md#step-1--resource-group-and-monitoring) and pass `APPLICATIONINSIGHTS_CONNECTION_STRING` in D7.
+
+### D3 · Managed identities
+
+In Azure the API and worker can't use your `az login`, so each gets its own identity (see [09 step 2](09-deploy-to-azure.md#step-2--managed-identities) for why there are three different IDs):
+
+```bash
+for id in $ID_API $ID_WORKER; do az identity create -g $RG -n $id -l $LOC -o none; done
+save API_MI_PRINCIPAL "$(az identity show -g $RG -n $ID_API --query principalId -o tsv)"
+save API_MI_CLIENT    "$(az identity show -g $RG -n $ID_API --query clientId -o tsv)"
+save API_MI_ID        "$(az identity show -g $RG -n $ID_API --query id -o tsv)"
+save WRK_MI_PRINCIPAL "$(az identity show -g $RG -n $ID_WORKER --query principalId -o tsv)"
+save WRK_MI_CLIENT    "$(az identity show -g $RG -n $ID_WORKER --query clientId -o tsv)"
+save WRK_MI_ID        "$(az identity show -g $RG -n $ID_WORKER --query id -o tsv)"
+```
+
+### D4 · Role assignments for the identities
+
+These are the same roles as [09 step 9](09-deploy-to-azure.md#step-9--role-assignments-who-can-use-what), using the resources from section 3:
+
+```bash
+save SB_QUEUE_ID "$SB_ID/queues/ingest"
+assign() { az role assignment create --assignee-object-id "$1" --assignee-principal-type ServicePrincipal \
+             --role "$2" --scope "$3" -o none && echo "  ✓ $2"; }
+
+echo "API:"
+assign $API_MI_PRINCIPAL "Cognitive Services OpenAI User"  $AOAI_ID
+assign $API_MI_PRINCIPAL "Search Index Data Reader"        $SRCH_ID
+assign $API_MI_PRINCIPAL "Storage Blob Data Contributor"   $ST_ID
+assign $API_MI_PRINCIPAL "Azure Service Bus Data Sender"   $SB_ID
+echo "Worker:"
+assign $WRK_MI_PRINCIPAL "Cognitive Services OpenAI User"  $AOAI_ID
+assign $WRK_MI_PRINCIPAL "Cognitive Services User"         $DI_ID
+assign $WRK_MI_PRINCIPAL "Search Index Data Contributor"   $SRCH_ID
+assign $WRK_MI_PRINCIPAL "Storage Blob Data Reader"        $ST_ID
+assign $WRK_MI_PRINCIPAL "Azure Service Bus Data Receiver" $SB_ID
+assign $WRK_MI_PRINCIPAL "Azure Service Bus Data Owner"    $SB_QUEUE_ID   # lets the autoscaler read queue length
+echo "Cosmos DB:"
+for p in $API_MI_PRINCIPAL $WRK_MI_PRINCIPAL; do
+  az cosmosdb sql role assignment create -a $COSMOS -g $RG --scope "/" --principal-id $p \
+    --role-definition-id 00000000-0000-0000-0000-000000000002 -o none && echo "  ✓ Cosmos Data Contributor"
+done
+```
+
+### D5 · Static Web App (Free) and the sign-in redirect
+
+```bash
+az staticwebapp create -n $SWA -g $RG -l $SWA_LOC --sku Free -o none
+save SPA_ORIGIN "https://$(az staticwebapp show -n $SWA -g $RG --query defaultHostname -o tsv)"
+echo $SPA_ORIGIN
+```
+
+Now tell Entra ID about the new address. In the Entra admin center, open **App registrations → FacilityAssist SPA (dev) → Authentication → Single-page application → Add URI** and paste the `$SPA_ORIGIN` value (no trailing slash), then **Save**. Keep `http://localhost:5173` if you still want local development.
+
+Also add `$SPA_ORIGIN` to the storage account's **Blob service CORS** rule from step 8, with the same methods and headers, so browser uploads work from the deployed site.
+
+### D6 · Container Registry and the image
+
+```bash
+az acr create -g $RG -n $ACR --sku Basic -o none
+save ACR_ID "$(az acr show -n $ACR --query id -o tsv)"
+save ACR_SERVER "$(az acr show -n $ACR --query loginServer -o tsv)"
+assign $API_MI_PRINCIPAL "AcrPull" $ACR_ID
+assign $WRK_MI_PRINCIPAL "AcrPull" $ACR_ID
+```
+
+Build the image. **Option 1** builds in Azure and needs no Docker:
+
+```bash
+az acr build -r $ACR -t facility-api:$IMAGE_TAG apps/api
+```
+
+**Option 2** applies if Option 1 fails with `TasksOperationsNotAllowed`, which some free-credit subscriptions return. Build with Docker Desktop and push:
+
+```bash
+az acr login -n $ACR
+docker build -t $ACR_SERVER/facility-api:$IMAGE_TAG apps/api
+docker push $ACR_SERVER/facility-api:$IMAGE_TAG
+```
+
+**Check:** `az acr repository show-tags -n $ACR --repository facility-api -o table` shows `1.0.0`.
+
+### D7 · Container Apps with scale to zero
+
+```bash
+LAW_KEY="$(az monitor log-analytics workspace get-shared-keys -g $RG -n $LAW --query primarySharedKey -o tsv)"
+az containerapp env create -n $CAE -g $RG -l $LOC --logs-workspace-id $LAW_CUSTOMER_ID --logs-workspace-key "$LAW_KEY" -o none
+
+COMMON_ENV=(
+  APP_MODE=azure LOG_LEVEL=INFO
+  ENTRA_API_CLIENT_ID=$API_APP_ID ENTRA_API_AUDIENCE=api://$API_APP_ID
+  AZURE_OPENAI_ENDPOINT=$AOAI_ENDPOINT
+  AZURE_OPENAI_CHAT_DEPLOYMENT=gpt-4.1-mini AZURE_OPENAI_GRADER_DEPLOYMENT=gpt-4.1-mini
+  AZURE_OPENAI_EMBEDDING_DEPLOYMENT=text-embedding-3-large
+  AZURE_SEARCH_ENDPOINT=$SRCH_ENDPOINT AZURE_SEARCH_SEMANTIC_RANKER=false
+  COSMOS_ENDPOINT=$COSMOS_ENDPOINT STORAGE_ACCOUNT_URL=$ST_URL
+  DOCINTEL_ENDPOINT=$DI_ENDPOINT SERVICEBUS_FQDN=$SB_FQDN
+)
+```
+
+**API.** It scales to zero, and a request wakes it up:
+
+```bash
+az containerapp create -n $CA_API -g $RG --environment $CAE \
+  --image $ACR_SERVER/facility-api:$IMAGE_TAG \
+  --registry-server $ACR_SERVER --registry-identity $API_MI_ID --user-assigned $API_MI_ID \
+  --ingress external --target-port 8000 \
+  --min-replicas 0 --max-replicas 2 --cpu 0.25 --memory 0.5Gi \
+  --env-vars "${COMMON_ENV[@]}" AZURE_CLIENT_ID=$API_MI_CLIENT "CORS_ORIGINS=[\"$SPA_ORIGIN\"]" \
+  -o none
+save API_FQDN "$(az containerapp show -n $CA_API -g $RG --query properties.configuration.ingress.fqdn -o tsv)"
+```
+
+**Worker.** It scales to zero, and queued files wake it up. Parsing needs more memory than the API, so it gets 1 GiB:
+
+```bash
+az containerapp create -n $CA_WORKER -g $RG --environment $CAE \
+  --image $ACR_SERVER/facility-api:$IMAGE_TAG --command "facility-worker" \
+  --registry-server $ACR_SERVER --registry-identity $WRK_MI_ID --user-assigned $WRK_MI_ID \
+  --min-replicas 0 --max-replicas 2 --cpu 0.5 --memory 1.0Gi \
+  --env-vars "${COMMON_ENV[@]}" AZURE_CLIENT_ID=$WRK_MI_CLIENT \
+  --scale-rule-name ingest-queue --scale-rule-type azure-servicebus \
+  --scale-rule-metadata "queueName=ingest" "namespace=$SB" "messageCount=5" \
+  --scale-rule-identity $WRK_MI_ID \
+  -o none
+```
+
+> ⚠️ `AZURE_CLIENT_ID` must be the identity's **client ID**. Without it, every Azure call fails (see [09 step 13](09-deploy-to-azure.md#step-13--container-apps-api-and-worker)).
+
+**Check** (the first call may take up to 30 seconds while the API wakes):
+
+```bash
+curl -s --max-time 60 https://$API_FQDN/healthz                               # {"status":"ok"}
+curl -s -o /dev/null -w "%{http_code}\n" https://$API_FQDN/api/me             # 401: auth is on
+az containerapp logs show -n $CA_API -g $RG --tail 20                         # "started in azure mode"
+```
+
+### D8 · Build and deploy the front end
+
+```bash
+cd apps/web
+cat > .env.production <<EOF
+VITE_AUTH_MODE=msal
+VITE_API_MODE=http
+VITE_ENTRA_CLIENT_ID=$SPA_APP_ID
+VITE_ENTRA_AUTHORITY=https://login.microsoftonline.com/organizations
+VITE_API_SCOPE=api://$API_APP_ID/access_as_user
+VITE_API_BASE_URL=https://$API_FQDN/api
+EOF
+npm ci && npm run build
+SWA_TOKEN="$(az staticwebapp secrets list -n $SWA -g $RG --query properties.apiKey -o tsv)"
+npx --yes @azure/static-web-apps-cli deploy ./dist --deployment-token "$SWA_TOKEN" --env production
+cd ../..
+```
+
+For production builds, `.env.production` takes priority over the `.env.local` file used for local development, so both can coexist.
+
+### D9 · Onboard the tenant (skip if you did it in step 12)
+
+```bash
+cp infra/tenants/contoso.example.json infra/tenants/mytenant.json   # edit id, name, sites; entraTenantIds = [$HOME_TENANT_ID]
+(cd apps/api && uv run python ../../infra/scripts/onboard_tenant.py --cosmos-endpoint $COSMOS_ENDPOINT ../../infra/tenants/mytenant.json)
+az storage container-rm create -g $RG --storage-account $ST -n t-<tenantId> -o none
+```
+
+The script runs as you, so it needs your Cosmos DB data role from step 10. If you skipped step 10, run just its `az cosmosdb sql role assignment create` line.
+
+If you onboarded *after* the API had already started, restart it so it forgets the cached "unknown tenant":
+
+```bash
+az containerapp revision restart -n $CA_API -g $RG \
+  --revision "$(az containerapp revision list -n $CA_API -g $RG --query "[?properties.active].name | [0]" -o tsv)"
+```
+
+### D10 · Smoke test
+
+1. Open `$SPA_ORIGIN` in a private window and sign in as `tech1@…onmicrosoft.com`. The first load may pause while the API wakes up.
+2. **Knowledge:** upload a small CSV or Markdown file and a PDF. The worker wakes within about a minute of the upload (the autoscaler checks the queue every 30 seconds), then the rows move through `queued → parsing → indexing → ready`.
+3. **Troubleshoot:** ask about your file's content. You get live stages, then steps with citations.
+4. After about 5 idle minutes, `az containerapp replica list -n $CA_API -g $RG -o table` shows **no replicas**. That's scale to zero working.
+
+### D11 · Updating, pausing and costs
+
+| Task | Command |
+|---|---|
+| Deploy new API/worker code | Change `IMAGE_TAG`, rebuild (D6), then `az containerapp update -n $CA_API -g $RG --image $ACR_SERVER/facility-api:$IMAGE_TAG` and the same for `$CA_WORKER` |
+| Deploy new front-end code | Re-run D8 |
+| Remove cold starts for a demo day | `az containerapp update -n $CA_API -g $RG --min-replicas 1`, then set it back to `0` afterwards |
+| Out of memory (replica restarts, `OOMKilled` in logs) | `az containerapp update -n $CA_API -g $RG --cpu 0.5 --memory 1.0Gi` |
+| Watch the free allowance | Portal → **Cost Management → Cost analysis**, grouped by **Meter**. Container Apps lines should stay at $0 |
+| The $5 registry fee | Can't be paused. Scaled-to-zero apps pull the image again when they wake, so keep the registry while the apps exist |
+| Delete everything | `az group delete -n $RG --yes`, then purge Azure OpenAI and Document Intelligence as in [09 appendix B](09-deploy-to-azure.md#appendix-b--delete-everything) |
+
+> **Production note.** This hosting setup is fine for pilots. Before real customers, move the data services off their free tiers and work through [09 step 18](09-deploy-to-azure.md#step-18--harden-for-production).
+
+## 5. Troubleshooting (free-tier specific)
 
 The [full troubleshooting table](09-deploy-to-azure.md#troubleshooting) also applies. These are the extra cases:
 
@@ -309,9 +582,11 @@ The [full troubleshooting table](09-deploy-to-azure.md#troubleshooting) also app
 | Sign-in fails: "account does not exist in tenant" or "personal accounts not supported" | Signed in with the personal account | Sign in as the `…onmicrosoft.com` work user (step 1) |
 | API logs: `DefaultAzureCredential failed to retrieve a token` | Not logged in, or logged in to another tenant | `az login --tenant $HOME_TENANT_ID` and check `az account show` |
 | API logs: 403 from Cosmos, Storage, Search or Service Bus | Your own role missing or not yet applied | Step 10. Wait 10 minutes |
+| Deployed app: the first request after idle is slow, or the browser shows a network error once | Cold start while the API scales up from zero | Retry after about 30 seconds. Use `--min-replicas 1` on demo days (D11) |
+| `az acr build` fails with `TasksOperationsNotAllowed` | ACR Tasks are unavailable on some free-credit subscriptions | Build with Docker and push (D6, option 2) |
 | "Free tier is already used" (Cosmos) or "only one free service" (Search) | One free instance per subscription | Reuse or delete the existing one |
 
-## 5. Moving up to the full deployment later
+## 6. Moving up to the full deployment later
 
 Nothing is thrown away. To move to [09](09-deploy-to-azure.md), you:
 
