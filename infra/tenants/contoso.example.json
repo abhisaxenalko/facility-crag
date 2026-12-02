@@ -1,0 +1,13 @@
+{
+  "id": "contoso",
+  "name": "Contoso Facilities",
+  "plan": "standard",
+  "externalFallbackEnabled": false,
+  "safetyNotice": "Follow Contoso EHS-01 lockout/tagout policy for all electrical work.",
+  "entraTenantIds": ["<customer-entra-tenant-id-guid>"],
+  "sites": [
+    { "id": "hq", "name": "HQ Tower" },
+    { "id": "b2", "name": "Building B" }
+  ],
+  "isolation": "pooled"
+}

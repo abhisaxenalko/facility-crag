@@ -1,0 +1,40 @@
+{
+  "name": "fm-knowledge",
+  "fields": [
+    { "name": "id", "type": "Edm.String", "key": true, "filterable": true, "retrievable": true },
+    { "name": "tenantId", "type": "Edm.String", "filterable": true, "retrievable": true },
+    { "name": "documentId", "type": "Edm.String", "filterable": true, "retrievable": true },
+    { "name": "title", "type": "Edm.String", "searchable": true, "retrievable": true, "analyzer": "en.microsoft" },
+    { "name": "content", "type": "Edm.String", "searchable": true, "retrievable": true, "analyzer": "en.microsoft" },
+    { "name": "page", "type": "Edm.Int32", "filterable": false, "retrievable": true },
+    { "name": "sourceUri", "type": "Edm.String", "retrievable": true },
+    { "name": "siteIds", "type": "Collection(Edm.String)", "filterable": true, "retrievable": true },
+    { "name": "assetTypes", "type": "Collection(Edm.String)", "filterable": true, "facetable": true, "retrievable": true },
+    {
+      "name": "contentVector",
+      "type": "Collection(Edm.Single)",
+      "searchable": true,
+      "retrievable": false,
+      "dimensions": 3072,
+      "vectorSearchProfile": "vector-profile"
+    }
+  ],
+  "vectorSearch": {
+    "algorithms": [
+      { "name": "hnsw", "kind": "hnsw", "hnswParameters": { "metric": "cosine", "m": 4, "efConstruction": 400, "efSearch": 500 } }
+    ],
+    "profiles": [{ "name": "vector-profile", "algorithm": "hnsw" }]
+  },
+  "semantic": {
+    "defaultConfiguration": "default",
+    "configurations": [
+      {
+        "name": "default",
+        "prioritizedFields": {
+          "titleField": { "fieldName": "title" },
+          "prioritizedContentFields": [{ "fieldName": "content" }]
+        }
+      }
+    ]
+  }
+}

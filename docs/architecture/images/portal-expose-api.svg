@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 600" width="1040" height="600" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <title>Sketch of the Entra portal: App registration, Expose an API page</title>
+  <rect width="1040" height="600" fill="#ffffff"/>
+  <!-- window chrome -->
+  <rect x="16" y="16" width="1008" height="568" rx="10" fill="#fafafa" stroke="#999"/>
+  <rect x="16" y="16" width="1008" height="40" rx="10" fill="#1b1a19"/>
+  <rect x="16" y="46" width="1008" height="10" fill="#1b1a19"/>
+  <text x="32" y="42" font-size="14" fill="#fff">Microsoft Entra admin center   ·   entra.microsoft.com</text>
+  <text x="36" y="84" font-size="12" fill="#0f6cbd">Home  ›  App registrations  ›  FacilityAssist API (dev)</text>
+  <text x="36" y="112" font-size="20" font-weight="600" fill="#1b1b1b">FacilityAssist API (dev)  |  Expose an API</text>
+
+  <!-- left menu -->
+  <rect x="32" y="128" width="200" height="440" fill="#f0f0f0"/>
+  <g font-size="13" fill="#333">
+    <text x="46" y="154">Overview</text>
+    <text x="46" y="182">Branding &amp; properties</text>
+    <text x="46" y="210">Authentication</text>
+    <text x="46" y="238">Certificates &amp; secrets</text>
+    <text x="46" y="266">Token configuration</text>
+    <text x="46" y="294">API permissions</text>
+    <rect x="36" y="306" width="192" height="26" fill="#dbe9f8"/>
+    <text x="46" y="324" font-weight="700" fill="#0f6cbd">Expose an API</text>
+    <text x="46" y="350">App roles</text>
+    <text x="46" y="378">Owners</text>
+    <text x="46" y="406">Manifest</text>
+  </g>
+  <!-- callouts on menu -->
+  <circle cx="214" cy="345" r="12" fill="#c50f1f"/><text x="214" y="350" font-size="13" fill="#fff" text-anchor="middle" font-weight="700">3</text>
+  <circle cx="214" cy="401" r="12" fill="#c50f1f"/><text x="214" y="406" font-size="13" fill="#fff" text-anchor="middle" font-weight="700">4</text>
+
+  <!-- main area -->
+  <g font-size="13" fill="#333">
+    <text x="256" y="156" font-weight="600">Application ID URI</text>
+    <rect x="256" y="166" width="420" height="32" rx="4" fill="#fff" stroke="#888"/>
+    <text x="268" y="187" font-family="Consolas, monospace">api://3f2b…-…-…c19a</text>
+    <rect x="690" y="166" width="70" height="32" rx="4" fill="#fff" stroke="#0f6cbd"/>
+    <text x="725" y="187" text-anchor="middle" fill="#0f6cbd">Edit</text>
+    <circle cx="784" cy="182" r="12" fill="#c50f1f"/><text x="784" y="187" font-size="13" fill="#fff" text-anchor="middle" font-weight="700">1</text>
+
+    <text x="256" y="236" font-weight="600">Scopes defined by this API</text>
+    <rect x="256" y="246" width="150" height="30" rx="4" fill="#0f6cbd"/>
+    <text x="331" y="266" text-anchor="middle" fill="#fff">+ Add a scope</text>
+    <circle cx="428" cy="261" r="12" fill="#c50f1f"/><text x="428" y="266" font-size="13" fill="#fff" text-anchor="middle" font-weight="700">2</text>
+
+    <rect x="256" y="288" width="740" height="30" fill="#f0f0f0"/>
+    <text x="268" y="308" font-weight="600">Scopes</text><text x="560" y="308" font-weight="600">Who can consent</text><text x="720" y="308" font-weight="600">Admin consent display name</text><text x="930" y="308" font-weight="600">State</text>
+    <rect x="256" y="318" width="740" height="34" fill="#fff" stroke="#ddd"/>
+    <text x="268" y="340" font-family="Consolas, monospace" font-size="12">api://3f2b…c19a/access_as_user</text>
+    <text x="560" y="340">Admins and users</text><text x="720" y="340">Use FacilityAssist</text><text x="930" y="340" fill="#107c10">Enabled</text>
+
+    <text x="256" y="388" font-weight="600">Authorized client applications</text>
+    <rect x="256" y="398" width="740" height="34" fill="#fff" stroke="#ddd"/>
+    <text x="268" y="420" fill="#777">(not needed: the SPA requests consent itself)</text>
+  </g>
+
+  <!-- legend -->
+  <rect x="256" y="452" width="740" height="116" rx="8" fill="#fff8e1" stroke="#d9b44a"/>
+  <g font-size="13" fill="#333">
+    <text x="272" y="476"><tspan font-weight="700" fill="#c50f1f">1</tspan>  Set the Application ID URI. Accept the default api://&lt;client-id&gt;. It becomes ENTRA_API_AUDIENCE.</text>
+    <text x="272" y="500"><tspan font-weight="700" fill="#c50f1f">2</tspan>  Add scope access_as_user, "Admins and users". The SPA asks for api://&lt;client-id&gt;/access_as_user.</text>
+    <text x="272" y="524"><tspan font-weight="700" fill="#c50f1f">3</tspan>  App roles: Technician, Supervisor, KnowledgeAdmin, TenantAdmin (Users/Groups). Values are case-sensitive.</text>
+    <text x="272" y="548"><tspan font-weight="700" fill="#c50f1f">4</tspan>  Manifest: requestedAccessTokenVersion = 2 and knownClientApplications = [SPA client ID].</text>
+  </g>
+  <text x="1012" y="578" font-size="10.5" fill="#888" text-anchor="end">Illustration. The real portal looks similar, but labels can move between releases.</text>
+</svg>

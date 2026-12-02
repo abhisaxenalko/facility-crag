@@ -1,0 +1,16 @@
+[
+  {"id": "contoso-sop114-1", "tenant_id": "contoso", "document_id": "sop114", "title": "Contoso HVAC SOP-114: Split System First Response", "page": 3, "asset_types": ["hvac_split"],
+   "content": "Before any panel work, isolate and lock out power at the outdoor disconnect (LOTO). Confirm the AC thermostat is in COOL mode and the setpoint is at least 3 degrees below room temperature. Record any fault code shown on the indoor unit display. If the AC is running but not cooling, inspect the indoor air filter and evaporator coil."},
+  {"id": "contoso-sop114-2", "tenant_id": "contoso", "document_id": "sop114", "title": "Contoso HVAC SOP-114: Split System First Response", "page": 4, "asset_types": ["hvac_split"],
+   "content": "If the evaporator coil is iced, switch the AC to FAN only for 2 to 3 hours to defrost and replace the clogged filter. A frozen coil with a clean filter suggests low refrigerant charge; refrigerant work requires a certified technician."},
+  {"id": "contoso-oem-41", "tenant_id": "contoso", "document_id": "oem-split-24k", "title": "OEM Service Manual: Inverter Split AC 24k BTU", "page": 41, "asset_types": ["hvac_split"],
+   "content": "Outdoor unit not running while the indoor AC fan runs: check the condenser fan and compressor. A humming compressor that does not start indicates a failed run capacitor. Discharge the capacitor before testing. Run capacitor tolerance is plus or minus 6 percent; replace if the measured capacitance is outside tolerance. Error code E5 indicates compressor overload protection."},
+  {"id": "contoso-wo88213", "tenant_id": "contoso", "document_id": "wo-88213", "title": "Work order WO-88213 resolution notes (Building B)", "site_ids": ["b2"], "asset_types": ["hvac_split"],
+   "content": "AC not cooling in Building B. Supply and return air temperature split was only 4 degrees, normal is 8 to 12 degrees. Traced to a refrigerant leak at the flare joint; recharged after repair by a certified technician."},
+  {"id": "contoso-chiller-1", "tenant_id": "contoso", "document_id": "chiller-pm", "title": "Chiller PM checklist", "site_ids": ["dc1"], "asset_types": ["chiller"],
+   "content": "Chiller high head pressure alarm: verify condenser water flow and cooling tower fans, check condenser tubes for fouling, and confirm the condenser water temperature is within design range. Low evaporator pressure alarm: check chilled water flow and the refrigerant charge."},
+  {"id": "contoso-ahu-1", "tenant_id": "contoso", "document_id": "ahu-sop", "title": "AHU maintenance SOP", "asset_types": ["ahu"],
+   "content": "AHU supply fan not running: check the VFD fault display, the motor overload relay, and belt tension. Lock out the AHU isolator before opening the fan section. Replace belts showing cracks or glazing."},
+  {"id": "fabrikam-lift-1", "tenant_id": "fabrikam", "document_id": "lift-sop", "title": "Fabrikam Lift Entrapment Procedure", "asset_types": ["lift"],
+   "content": "Lift stuck between floors with passengers: reassure passengers over the intercom, call the certified lift contractor, never attempt manual rescue unless trained. Record the lift controller fault code."}
+]

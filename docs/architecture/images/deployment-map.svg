@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 640" width="1040" height="640" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <title>What this guide deploys (first release, public endpoints)</title>
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#333"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2e7d32"/></marker>
+  </defs>
+  <rect width="1040" height="640" fill="#ffffff"/>
+  <text x="24" y="36" font-size="20" font-weight="700" fill="#1b1b1b">What you will deploy (first release)</text>
+  <text x="24" y="58" font-size="13" fill="#555">Numbers match the steps in 09-deploy-to-azure.md. Green arrows = Managed Identity access (no keys, no passwords).</text>
+
+  <!-- Browser -->
+  <rect x="24" y="250" width="150" height="110" rx="12" fill="#fafafa" stroke="#555"/>
+  <text x="99" y="282" font-size="15" font-weight="700" text-anchor="middle">Browser</text>
+  <text x="99" y="304" font-size="12" text-anchor="middle" fill="#555">technician /</text>
+  <text x="99" y="320" font-size="12" text-anchor="middle" fill="#555">knowledge admin</text>
+
+  <!-- Entra -->
+  <rect x="230" y="84" width="200" height="96" rx="12" fill="#fdf6e3" stroke="#d9b44a"/>
+  <text x="330" y="112" font-size="14" font-weight="700" text-anchor="middle">Entra ID  ⑪</text>
+  <text x="330" y="134" font-size="12" text-anchor="middle" fill="#555">SPA + API app registrations</text>
+  <text x="330" y="152" font-size="12" text-anchor="middle" fill="#555">sign-in, tokens with roles</text>
+
+  <!-- SWA -->
+  <rect x="230" y="232" width="200" height="72" rx="12" fill="#fff1e6" stroke="#d97a2b"/>
+  <text x="330" y="262" font-size="14" font-weight="700" text-anchor="middle">Static Web App  ⑩ ⑭</text>
+  <text x="330" y="284" font-size="12" text-anchor="middle" fill="#555">React SPA (HTML/JS)</text>
+
+  <!-- Container Apps env -->
+  <rect x="470" y="200" width="250" height="260" rx="12" fill="#fff8f2" stroke="#d97a2b" stroke-dasharray="6 4"/>
+  <text x="486" y="224" font-size="13" font-weight="700" fill="#8a4b12">Container Apps environment  ⑬</text>
+  <rect x="490" y="240" width="210" height="80" rx="10" fill="#fff1e6" stroke="#d97a2b"/>
+  <text x="595" y="266" font-size="14" font-weight="700" text-anchor="middle">ca-fa-api</text>
+  <text x="595" y="286" font-size="12" text-anchor="middle" fill="#555">FastAPI, public HTTPS</text>
+  <text x="595" y="303" font-size="12" text-anchor="middle" fill="#555">identity: id-fa-api</text>
+  <rect x="490" y="352" width="210" height="80" rx="10" fill="#fff1e6" stroke="#d97a2b"/>
+  <text x="595" y="378" font-size="14" font-weight="700" text-anchor="middle">ca-fa-worker</text>
+  <text x="595" y="398" font-size="12" text-anchor="middle" fill="#555">no ingress, KEDA scaled</text>
+  <text x="595" y="415" font-size="12" text-anchor="middle" fill="#555">identity: id-fa-worker</text>
+
+  <!-- ACR -->
+  <rect x="490" y="500" width="210" height="60" rx="10" fill="#fff1e6" stroke="#d97a2b"/>
+  <text x="595" y="525" font-size="14" font-weight="700" text-anchor="middle">Container Registry  ⑫</text>
+  <text x="595" y="545" font-size="12" text-anchor="middle" fill="#555">image facility-api:1.0.0</text>
+
+  <!-- data services -->
+  <g font-size="13">
+    <rect x="790" y="84" width="226" height="56" rx="10" fill="#e6f0fa" stroke="#0f6cbd"/>
+    <text x="804" y="107" font-weight="700">Azure OpenAI  ③</text><text x="804" y="126" fill="#555">gpt-4.1, gpt-4.1-mini, embeddings</text>
+    <rect x="790" y="152" width="226" height="56" rx="10" fill="#e6f0fa" stroke="#0f6cbd"/>
+    <text x="804" y="175" font-weight="700">AI Search  ⑤</text><text x="804" y="194" fill="#555">index fm-knowledge</text>
+    <rect x="790" y="220" width="226" height="56" rx="10" fill="#e6f0fa" stroke="#0f6cbd"/>
+    <text x="804" y="243" font-weight="700">Cosmos DB  ⑥</text><text x="804" y="262" fill="#555">db facility: tenants, documents…</text>
+    <rect x="790" y="288" width="226" height="56" rx="10" fill="#e6f0fa" stroke="#0f6cbd"/>
+    <text x="804" y="311" font-weight="700">Storage (Blob)  ⑦</text><text x="804" y="330" fill="#555">container per tenant t-{id}</text>
+    <rect x="790" y="356" width="226" height="56" rx="10" fill="#e6f0fa" stroke="#0f6cbd"/>
+    <text x="804" y="379" font-weight="700">Service Bus  ⑧</text><text x="804" y="398" fill="#555">queue ingest</text>
+    <rect x="790" y="424" width="226" height="56" rx="10" fill="#e6f0fa" stroke="#0f6cbd"/>
+    <text x="804" y="447" font-weight="700">Document Intelligence  ④</text><text x="804" y="466" fill="#555">prebuilt-layout</text>
+    <rect x="790" y="500" width="226" height="60" rx="10" fill="#f1f1f1" stroke="#888"/>
+    <text x="804" y="524" font-weight="700">App Insights + Logs  ①</text><text x="804" y="544" fill="#555">traces, logs, alerts</text>
+  </g>
+
+  <!-- user flows -->
+  <path d="M174 280 L228 268" stroke="#333" stroke-width="2" fill="none" marker-end="url(#b)"/>
+  <text x="178" y="258" font-size="11" fill="#333">1 load app</text>
+  <path d="M150 250 L250 182" stroke="#333" stroke-width="2" fill="none" marker-end="url(#b)"/>
+  <text x="140" y="208" font-size="11" fill="#333">2 sign in</text>
+  <path d="M174 320 C 300 340, 400 300, 488 284" stroke="#333" stroke-width="2" fill="none" marker-end="url(#b)"/>
+  <text x="250" y="346" font-size="11" fill="#333">3 HTTPS + token, SSE answers</text>
+  <path d="M99 360 L99 585 L760 585 L760 318 L786 318" stroke="#333" stroke-width="2" fill="none" stroke-dasharray="5 4" marker-end="url(#b)"/>
+  <text x="120" y="578" font-size="11" fill="#333">4 file upload straight to Blob with a 30-minute SAS URL (bytes never touch the API)</text>
+
+  <!-- MI flows -->
+  <g stroke="#2e7d32" stroke-width="1.8" fill="none">
+    <path d="M700 262 L788 112" marker-end="url(#g)"/>
+    <path d="M700 270 L788 180" marker-end="url(#g)"/>
+    <path d="M700 280 L788 248" marker-end="url(#g)"/>
+    <path d="M700 290 L788 314" marker-end="url(#g)"/>
+    <path d="M700 300 L788 380" marker-end="url(#g)"/>
+    <path d="M700 370 L788 124" marker-end="url(#g)"/>
+    <path d="M700 380 L788 190" marker-end="url(#g)"/>
+    <path d="M700 392 L788 258" marker-end="url(#g)"/>
+    <path d="M700 402 L788 322" marker-end="url(#g)"/>
+    <path d="M700 412 L788 392" marker-end="url(#g)"/>
+    <path d="M700 422 L788 452" marker-end="url(#g)"/>
+  </g>
+  <path d="M595 500 L595 434" stroke="#d97a2b" stroke-width="1.8" stroke-dasharray="4 3" fill="none" marker-end="url(#b)"/>
+  <text x="604" y="478" font-size="11" fill="#8a4b12">image pull</text>
+  <path d="M440 132 C 520 132, 560 180, 590 238" stroke="#d9b44a" stroke-width="1.8" stroke-dasharray="4 3" fill="none" marker-end="url(#b)"/>
+  <text x="470" y="150" font-size="11" fill="#7a6410">API validates tokens</text>
+  <text x="24" y="625" font-size="12" fill="#555">Second release (hardening, see doc 08): Front Door + WAF, API Management, private endpoints, separate upload storage account, Bicep + CI/CD.</text>
+</svg>
