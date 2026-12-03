@@ -1,0 +1,73 @@
+# Test, build and deploy the API and ingestion worker (one image, two Container Apps).
+# Setup: docs/architecture/10-free-tier-azure.md, section "D12 · CI/CD".
+name: deploy-api
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/api/**", ".github/workflows/deploy-api.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ACR_NAME: acrfaragassist
+  IMAGE: acrfaragassist.azurecr.io/facility-api
+  RESOURCE_GROUP: rg-facilityassist-free
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run mypy src
+      - run: uv run pytest -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC sign-in to Azure, no stored password
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Built on the runner: free-credit subscriptions block ACR Tasks (az acr build).
+      - name: Build and push image
+        run: |
+          az acr login -n "$ACR_NAME"
+          docker build -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" apps/api
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+
+      - name: Roll out to the API and the worker
+        run: |
+          for app in ca-fa-api ca-fa-worker; do
+            az containerapp update -n "$app" -g "$RESOURCE_GROUP" --image "$IMAGE:${{ github.sha }}" -o none
+            echo "$app -> $IMAGE:${{ github.sha }}"
+          done
+
+      - name: Health check
+        run: |
+          fqdn=$(az containerapp show -n ca-fa-api -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)
+          # The API scales to zero, so the first request can take ~30 s while it wakes.
+          curl -fsS --retry 5 --retry-delay 10 --retry-all-errors --max-time 60 "https://$fqdn/healthz"

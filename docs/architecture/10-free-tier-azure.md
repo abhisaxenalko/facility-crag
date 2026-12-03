@@ -568,6 +568,59 @@ az containerapp revision restart -n $CA_API -g $RG \
 | The $5 registry fee | Can't be paused. Scaled-to-zero apps pull the image again when they wake, so keep the registry while the apps exist |
 | Delete everything | `az group delete -n $RG --yes`, then purge Azure OpenAI and Document Intelligence as in [09 appendix B](09-deploy-to-azure.md#appendix-b--delete-everything) |
 
+### D12 · CI/CD: deploy on every push to `main`
+
+Two GitHub Actions workflows replace D6–D8 after the first deployment:
+
+| Workflow | Runs when a push to `main` changes | What it does |
+|---|---|---|
+| [`deploy-api.yml`](../../.github/workflows/deploy-api.yml) | `apps/api/**` | ruff, mypy, pytest → Docker build on the runner → push `facility-api:<commit sha>` → update **both** Container Apps → `/healthz` check |
+| [`deploy-web.yml`](../../.github/workflows/deploy-web.yml) | `apps/web/**` | lint, typecheck, vitest → `npm run build` → upload to the Static Web App |
+
+A failing test stops the deployment. Both workflows can also be started by hand: **GitHub → Actions → the workflow → Run workflow**.
+
+**One-time setup.** GitHub signs in to Azure with a managed identity that trusts GitHub's sign-in tokens (OIDC). No Azure password is stored in GitHub.
+
+1. **Identity.** Portal → **Managed Identities → + Create**: `id-fa-github`, resource group `$RG`, region `$LOC`.
+2. **Trust GitHub.** Open `id-fa-github` → **Settings → Federated credentials → + Add credential**:
+   - Scenario: **GitHub Actions deploying Azure resources**
+   - Organization: your GitHub user, Repository: `facility-crag`
+   - Entity: **Branch**, Branch: `main`
+   - Name: `github-main` → **Add**
+3. **Roles** for `id-fa-github` (IAM → Add role assignment → Managed identity):
+
+   | Resource | Role |
+   |---|---|
+   | the Container Registry | AcrPush |
+   | `ca-fa-api` and `ca-fa-worker` | Container Apps Contributor |
+   | the resource group | Reader |
+
+4. **GitHub repository → Settings → Secrets and variables → Actions:**
+   - **Variables** tab:
+
+     | Name | Value |
+     |---|---|
+     | `AZURE_CLIENT_ID` | `id-fa-github` → Overview → **Client ID** |
+     | `AZURE_TENANT_ID` | your Directory (tenant) ID |
+     | `AZURE_SUBSCRIPTION_ID` | your subscription ID |
+     | `VITE_ENTRA_CLIENT_ID` | `$SPA_APP_ID` |
+     | `VITE_ENTRA_AUTHORITY` | `https://login.microsoftonline.com/<your tenant ID>` (or `/organizations` once customers use their own work accounts) |
+     | `VITE_API_SCOPE` | `api://$API_APP_ID/access_as_user` |
+     | `VITE_API_BASE_URL` | `https://$API_FQDN/api` |
+
+   - **Secrets** tab: `AZURE_STATIC_WEB_APPS_API_TOKEN` = Static Web App → **Overview → Manage deployment token** (copy).
+
+The workflows assume the names used in this guide's examples (`acrfaragassist`, `rg-facilityassist-free`, `ca-fa-api`, `ca-fa-worker`). If yours differ, change the `env:` block at the top of `deploy-api.yml`.
+
+**Roll back** the API and worker to an earlier commit's image:
+
+```bash
+az containerapp update -n $CA_API    -g $RG --image $ACR_SERVER/facility-api:<previous commit sha>
+az containerapp update -n $CA_WORKER -g $RG --image $ACR_SERVER/facility-api:<previous commit sha>
+```
+
+For the front end, revert the commit and push; the workflow redeploys the old version.
+
 > **Production note.** This hosting setup is fine for pilots. Before real customers, move the data services off their free tiers and work through [09 step 18](09-deploy-to-azure.md#step-18--harden-for-production).
 
 ## 5. Troubleshooting (free-tier specific)
