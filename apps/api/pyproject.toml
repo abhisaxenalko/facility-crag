@@ -20,6 +20,7 @@ dependencies = [
   "azure-ai-documentintelligence>=1.0.0",
   "azure-servicebus>=7.13",
   "azure-monitor-opentelemetry>=1.6",
+  "aiohttp>=3.10",
 ]
 
 [project.scripts]
