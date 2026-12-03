@@ -11,6 +11,7 @@ import { Spinner } from '@fluentui/react-components';
 import { env } from '@/config/env';
 import { AuthContext } from './AuthContext';
 import { apiScopes, createMsalInstance } from './msalConfig';
+import { rolesFromAccessToken } from './tokenRoles';
 import type { AppRole, AuthContextValue } from './types';
 
 /** Local-dev identity. Never enabled in production builds (see the check below). */
@@ -35,17 +36,42 @@ function MockAuthProvider({ children }: { children: ReactNode }) {
 function MsalBridge({ children }: { children: ReactNode }) {
   const { instance, accounts } = useMsal();
   const account = instance.getActiveAccount() ?? accounts[0];
+  // App roles are defined on the API registration, so they arrive in the API access token
+  // (not the SPA's ID token). Read them from there, keyed by account so a switch re-reads.
+  const [apiRoles, setApiRoles] = useState<{ accountId: string; roles: AppRole[] } | null>(null);
+
+  useEffect(() => {
+    if (!account) return;
+    let cancelled = false;
+    instance
+      .acquireTokenSilent({ scopes: apiScopes, account })
+      .then((res) => {
+        if (!cancelled) setApiRoles({ accountId: account.homeAccountId, roles: rolesFromAccessToken(res.accessToken) });
+      })
+      .catch((e: unknown) => {
+        if (e instanceof InteractionRequiredAuthError) {
+          void instance.acquireTokenRedirect({ scopes: apiScopes, account });
+        } else if (!cancelled) {
+          setApiRoles({ accountId: account.homeAccountId, roles: [] });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [instance, account]);
+
+  const roles = apiRoles && account && apiRoles.accountId === account.homeAccountId ? apiRoles.roles : null;
 
   const value = useMemo<AuthContextValue | null>(() => {
-    if (!account) return null;
-    const claims = (account.idTokenClaims ?? {}) as { roles?: string[]; oid?: string; tid?: string };
+    if (!account || !roles) return null;
+    const claims = (account.idTokenClaims ?? {}) as { oid?: string; tid?: string };
     return {
       user: {
         id: claims.oid ?? account.localAccountId,
         name: account.name ?? account.username,
         email: account.username,
         entraTenantId: claims.tid ?? account.tenantId,
-        roles: (claims.roles ?? []) as AppRole[],
+        roles,
       },
       getAccessToken: async () => {
         try {
@@ -60,7 +86,7 @@ function MsalBridge({ children }: { children: ReactNode }) {
       },
       signOut: () => instance.logoutRedirect({ account }),
     };
-  }, [instance, account]);
+  }, [instance, account, roles]);
 
   if (!value) return <Spinner label="Signing in..." />;
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -119,5 +119,5 @@ export interface CreateUploadBatchRequest {
 export interface Paged<T> {
   items: T[];
   continuationToken?: string;
-  totalCount?: number;
+  totalCount?: number | null; // the API sends null when it does not count
 }

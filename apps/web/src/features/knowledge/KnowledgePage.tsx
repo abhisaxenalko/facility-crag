@@ -175,7 +175,7 @@ export function KnowledgePage() {
 
       <Card>
         <div className={s.row}>
-          <Text weight="semibold">Documents {docs.data?.totalCount !== undefined && `(${docs.data.totalCount})`}</Text>
+          <Text weight="semibold">Documents {docs.data?.totalCount != null && `(${docs.data.totalCount})`}</Text>
           <Input contentBefore={<SearchRegular />} placeholder="Search by file name" value={search} onChange={(_, d) => setSearch(d.value)} />
         </div>
         <Table size="small" aria-label="Knowledge documents">
