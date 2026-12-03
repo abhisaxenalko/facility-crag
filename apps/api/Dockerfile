@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM python:3.12-slim AS build
-COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /bin/uv
+# Keep in step with the uv that writes uv.lock (lock revision 5 needs a recent uv).
+COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
