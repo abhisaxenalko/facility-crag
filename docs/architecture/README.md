@@ -17,6 +17,7 @@ This folder documents the system **one layer per file**. Each file explains how 
 | 09 | [**Deploying to Azure (step-by-step guide)**](09-deploy-to-azure.md) | For a lead new to Azure: every resource, role assignment, app registration and setting, with commands, checks and troubleshooting |
 | 10 | [Free-tier Azure setup](10-free-tier-azure.md) | Near-zero-cost variant: Azure AI and data services on free tiers, with the app either on your laptop (`az login`) or hosted on scale-to-zero Container Apps and a Free Static Web App |
 | 11 | [Deployment choices explained](11-deployment-choices.md) | The *why* behind each deployment step: the choice, the core concept, why it fits, and when to choose differently |
+| 12 | [**How the RAG app works: architecture, flow and choices**](12-rag-architecture-and-flow.md) | The whole application end to end: sign-in, the CRAG question flow node by node, upload and ingestion, feedback, data, security, and the reason behind each design choice |
 
 The product plan, phases and risks are in [../PLAN.md](../PLAN.md).
 
