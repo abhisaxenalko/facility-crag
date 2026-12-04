@@ -95,7 +95,7 @@ $env:VITE_AUTH_MODE="mock"; $env:VITE_API_MODE="http"; npm run dev
 
 Open http://localhost:5173. In local mode the LLM, vision, speech and safety services are deterministic fakes, so you can follow the whole flow offline. The fake vision model always "sees" a Northwind NC-SP24 showing E4, and the fake voice plays a chime instead of speech.
 
-To see page images, upload `samples/knowledge-base/northwind-nc-sp-split-ac-service-guide.pdf` on the Knowledge base page, then ask *"Northwind NC-SP indoor unit showing E4, fan not spinning"*. You can regenerate the PDF with `uv run python scripts/make_sample_pdf.py ../../samples/knowledge-base/northwind-nc-sp-split-ac-service-guide.md`.
+To see page images, upload `samples/knowledge-base/northwind-nc-sp-split-ac-service-guide.pdf` on the Knowledge base page, then ask *"What suction pressure should a Northwind NC-SP12 have in cooling?"* (if the .md copy is also uploaded, it tends to win E4/E9 questions). You can regenerate the PDF with `uv run python scripts/make_sample_pdf.py ../../samples/knowledge-base/northwind-nc-sp-split-ac-service-guide.md`.
 
 For **UI-only** work, set `VITE_API_MODE=mock`: the browser simulates everything, including photo, voice (browser speech engine) and illustrations.
 
@@ -127,7 +127,9 @@ The API tests cover the CRAG paths, tenant isolation, condense with history, per
   | Voice out | Neural TTS (MP3), about 8–9 s for a full answer |
   | Jailbreak | Blocked by Prompt Shields before retrieval and not stored |
   | Session reload | Conversation restored, including the photo observation |
-- **Not exercised live:** gpt-image-1 illustrations (off by default; the model needs separate access approval) and PDF page images (this deployment's worker identity has read-only Blob access, so pages are not saved yet).
+  | PDF page images | Worker rendered every page of the sample PDF to Blob; the cited page shows as a thumbnail (read SAS, 10 min) and opens full size |
+- **Not exercised live:** gpt-image-1 illustrations (off by default; the model needs separate access approval).
+- **Known limits of this free-tier deployment:** Document Intelligence F0 indexes only the first 2 pages of a PDF (all pages still get images). The sample PDF repeats the sample .md manual, so for E4/E9 questions the .md often wins retrieval and no thumbnail shows; ask *"What suction pressure should a Northwind NC-SP12 have in cooling?"* or remove the .md copy.
 - **Not built:** APIM, Front Door, private endpoints and the rest of the hardened network. The design is in [08](docs/architecture/08-infrastructure-and-operations.md).
 
 ## What I'd do next
