@@ -6,6 +6,8 @@ This is the **low-cost** way to run FacilityAssist against **real** Azure AI ser
 
 It's a variant of the full guide, [09 · Deploying to Azure](09-deploy-to-azure.md). Steps that are identical link there. Everything that differs is written out here.
 
+The reasoning behind each choice (free tiers, keyless identity, scale to zero, OIDC for CI/CD) is in [11 · Deployment choices explained](11-deployment-choices.md).
+
 | | |
 |---|---|
 | **Cost** | About **$0** for the services, plus **Azure OpenAI tokens** (no free tier; light testing is cents to a few dollars) and a few cents for Service Bus Basic and Blob storage. A new Azure account's starter credit covers all of it |

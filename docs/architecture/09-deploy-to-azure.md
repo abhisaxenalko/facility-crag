@@ -11,6 +11,8 @@ This guide takes the app from "runs on my laptop" (`APP_MODE=local`) to a workin
 
 > **On a budget?** [10 · Free-tier Azure setup](10-free-tier-azure.md) runs the app on your laptop against free-tier Azure services for about $0 plus Azure OpenAI tokens.
 
+> **Why is it built this way?** [11 · Deployment choices explained](11-deployment-choices.md) gives the reason and the core concept behind every step in this guide.
+
 > **How to read the commands.** Commands are **Bash**, written for **Azure Cloud Shell**, which runs in the browser with every tool pre-installed. Lines that start with `#` are comments. Anything in `<angle brackets>` is a value you replace. Run the commands in order: later steps use variables saved by earlier ones.
 
 ---
