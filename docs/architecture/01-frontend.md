@@ -7,10 +7,14 @@ React 18 · TypeScript (strict) · Vite · Fluent UI v9 · MSAL React · TanStac
 | ✅ | App shell, routing, role-gated navigation |
 | ✅ | Mock and MSAL auth modes, mock and HTTP API modes |
 | ✅ | Troubleshoot flow with live CRAG stage streaming (SSE over `fetch`) |
+| ✅ | Multi-turn conversation: follow-ups in the same session, `?session=` in the URL, reload restores it |
+| ✅ | Voice in (**Speak**: record, transcribe, check, send) and voice out (read aloud; automatic for spoken questions) |
+| ✅ | Photo in (**Photo**: up to 3, camera on mobile, thumbnails, direct SAS upload), observation card showing what was read |
+| ✅ | Image out: manual page thumbnails on citations with an enlarge dialog; labelled AI illustration when the tenant opts in |
 | ✅ | Structured resolution view: safety, tools, step checklist, verification, escalation, citations |
 | ✅ | Feedback ("fixed / not fixed / escalated", thumbs) |
 | ✅ | Knowledge base: bulk file and folder upload queue for thousands of files, document status list |
-| 🔜 | History, tenant admin screens, PWA/offline, App Insights telemetry, i18n, dark mode |
+| 🔜 | History list page, tenant admin screens, PWA/offline, App Insights telemetry, i18n, dark mode |
 
 ---
 
@@ -79,7 +83,8 @@ Role gating in the UI is a **convenience only**: it hides menu items. The API en
 │ Troubleshoot an issue                                                     │
 │ ⓘ Follow Contoso EHS-01 lockout/tagout policy for all electrical work.     │
 │ ┌───────────────────────────────────────────────────────────────────────┐ │
-│ │ "AC running but not cooling, coil iced, E5"                           │ │
+│ │ 🎤 "AC running but not cooling, display shows E4"   [photo thumbnail]  │ │
+│ │ ✔ Reading 1 photo   Detected NORTHWIND NC-SP24 · E4                   │ │
 │ │ ✔ Searching knowledge base                                            │ │
 │ │ ✔ Checking relevance   3 of 6 passages relevant                       │ │
 │ │ ✔ Refining knowledge   ✔ Writing steps   ◌ Verifying grounding        │ │
@@ -91,12 +96,13 @@ Role gating in the UI is a **convenience only**: it hides menu items. The API en
 │ │  ☑ 2. Inspect filter and evaporator coil ...           [1][3]         │ │
 │ │  ☐ 3. Test run capacitor (±6%) ⚠ discharge first       [2]            │ │
 │ │ Verify the fix · Escalate if                                          │ │
-│ │ Sources: [1] SOP-114 p.3   [2] OEM manual p.41   [3] WO-88213         │ │
-│ │ Did this fix it? (Fixed) (Not fixed) (Escalated)  👍 👎                │ │
+│ │ Sources: [▣ page] [1] OEM guide.pdf p.1   [2] SOP-114.md   (click ▣)  │ │
+│ │ 🔊 Read aloud     Did this fix it? (Fixed) (Not fixed) (Escalated) 👍 👎│ │
 │ └───────────────────────────────────────────────────────────────────────┘ │
 │ ┌ Site ▾ ┐ ┌ Asset type ▾ ┐ ┌ Make / model ┐                                │
-│ │ What's wrong? ......................................................  │ │
-│ └──────────────────────────────────────────────── [New issue] [Get steps]┘ │
+│ │ Ask a follow-up, e.g. "What if that doesn't fix it?" ...............  │ │
+│ │ [🎤 Speak] [📷 Photo]  (●) Read spoken answers aloud   [New issue] [Send]│ │
+│ └───────────────────────────────────────────────────────────────────────┘ │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -108,30 +114,49 @@ sequenceDiagram
     actor U as Technician
     participant P as TroubleshootPage
     participant H as useTroubleshoot
-    participant C as Api.troubleshoot
+    participant C as Api client
     participant R as readSse
-    participant S as API /api/troubleshoot
+    participant S as API
+    participant B as Blob (SAS)
 
-    U->>P: Submit (Ctrl+Enter or Get steps)
-    P->>H: ask(question, siteId, assetType, assetModel)
-    H->>H: abort previous stream, add Turn(status=streaming)
-    H->>C: troubleshoot(req, AbortSignal)
+    opt Speak
+        U->>P: Speak, talk, Stop (≤ 60 s, useVoiceRecorder)
+        P->>C: transcribe(audio)
+        C->>S: POST /speech/transcribe
+        S-->>P: transcript into the text box (inputMode = voice)
+    end
+    U->>P: Submit (Ctrl+Enter, Get steps or Send)
+    P->>H: ask(question, siteId, assetType, assetModel, inputMode, photos)
+    H->>H: abort previous stream, add Turn(status=uploading or streaming)
+    opt photos
+        H->>C: uploadChatPhotos(photos, sessionId)
+        C->>S: POST /chat/uploads → write-only SAS per photo
+        C->>B: PUT each photo
+    end
+    H->>C: troubleshoot({..., sessionId, attachments}, AbortSignal)
     C->>S: POST with Bearer token, Accept text/event-stream
     S-->>R: byte stream
     loop for each event block
         R-->>H: StreamEvent
         alt session
-            H->>H: store sessionId
+            H->>H: store sessionId, put it in the URL (?session=)
         else stage
             H->>H: append stage, or update last entry if same stage
         else final
-            H->>H: turn.answer = ResolutionAnswer, status=done
+            H->>H: turn.answer, turnIndex, status=done
+        else image
+            H->>H: turn.illustration (labelled AI-generated)
         else error
-            H->>H: status=error, show message with reference
+            H->>H: status=error (blocked=true for content_blocked)
         end
     end
     H-->>P: re-render turns
     P-->>U: progress list, then ResolutionView + FeedbackBar
+    opt question was spoken and auto-speak is on, or Read aloud clicked
+        P->>C: synthesize(sessionId, turnIndex)
+        C->>S: POST /speech/synthesize
+        S-->>P: audio/mpeg, played by useSpeaker
+    end
 ```
 
 **Why `fetch` and not `EventSource`:** `EventSource` cannot send a POST body or an `Authorization` header. `src/api/sse.ts` parses the `text/event-stream` format from a `ReadableStream` and reassembles events that are split across network chunks (unit tested).
@@ -140,18 +165,22 @@ sequenceDiagram
 
 | Event | Payload | UI effect |
 |---|---|---|
-| `session` | `{ sessionId }` | Used for feedback |
+| `session` | `{ sessionId }` | Kept for follow-ups, feedback and the `?session=` URL |
 | `stage` | `{ stage, detail? }` | Progress row. A repeated stage updates its row in place |
-| `final` | `{ answer: ResolutionAnswer }` | Renders the resolution |
-| `error` | `{ message }` | Error bar (message includes the correlation ID) |
+| `final` | `{ answer: ResolutionAnswer, turnIndex }` | Renders the resolution, "Understood as …", the observation card and page thumbnails. `turnIndex` addresses the answer for read aloud |
+| `image` | `{ image: GeneratedImage }` | Illustration card with an "AI-generated, illustrative only" badge |
+| `error` | `{ message, code? }` | Error bar (message includes the correlation ID); `content_blocked` shows a neutral notice |
 
-Stages are `retrieving`, `grading`, `refining`, `rewriting`, `external_search`, `generating` and `verifying`. The order they appear in shows which corrective path was taken.
+Stages are `perceiving`, `condensing`, `retrieving`, `grading`, `refining`, `rewriting`, `external_search`, `generating`, `verifying` and `illustrating`. The order they appear in shows which corrective path was taken.
 
 ### 4.4 Turn state
 
 ```mermaid
 stateDiagram-v2
-    [*] --> streaming: ask()
+    [*] --> uploading: ask() with photos
+    [*] --> streaming: ask() without photos
+    uploading --> streaming: photos uploaded
+    uploading --> error: upload refused
     streaming --> done: final event
     streaming --> error: error event or network failure
     streaming --> cancelled: Stop / new question (AbortController)
@@ -159,6 +188,19 @@ stateDiagram-v2
     error --> [*]
     cancelled --> [*]
 ```
+
+On first render, if the URL has `?session=<id>`, the hook calls `GET /api/conversations/{id}` and rebuilds the turns (answers, photo and page links re-signed). A session that isn't the user's returns 404, and the page starts a new conversation with a notice. **New issue** clears the turns and the URL.
+
+### 4.5 Voice and photo hooks
+
+| Hook / file | What it does |
+|---|---|
+| `useVoiceRecorder.ts` | Click to start, click to stop; `MediaRecorder` with webm/opus (or ogg, mp4) and echo cancellation; stops at 60 s; releases the mic as soon as it stops |
+| `useSpeaker.ts` | Plays one answer at a time from `synthesize()`. In mock mode, with no server voice, falls back to the browser's `speechSynthesis` using `speechScript.ts` |
+| `speechScript.ts` | Mirror of the API's spoken script (safety first, summary, up to 8 steps), used only for that fallback |
+| `ResolutionView.tsx` | Observation card, "Understood as …", page thumbnails with an enlarge dialog, illustration card, read-aloud control |
+
+`public/staticwebapp.config.json` allows `microphone=(self)` and `camera=(self)` in `Permissions-Policy` (same origin only); `geolocation` stays denied.
 
 ---
 
@@ -251,8 +293,8 @@ After `done`, server-side ingestion status (`queued → parsing → indexing →
 | `src/api/client.ts` | HTTP client: bearer token, `x-correlation-id`, `ApiError` |
 | `src/api/sse.ts` | SSE parser for `fetch` streams |
 | `src/api/blobUpload.ts` | XHR `PUT` to SAS URL with progress and abort |
-| `src/api/mock.ts` | In-browser mock of the whole API |
-| `src/features/troubleshoot/*` | Page, hook, progress, resolution view, feedback |
+| `src/api/mock.ts` | In-browser mock of the whole API, including photos, speech and conversations |
+| `src/features/troubleshoot/*` | Page, conversation hook, voice and speaker hooks, progress, resolution view, feedback |
 | `src/features/knowledge/*` | Page, upload queue, file-type rules |
 
 ## 7. Extending

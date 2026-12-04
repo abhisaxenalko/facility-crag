@@ -4,14 +4,18 @@ Plain RAG trusts whatever retrieval returns. **Corrective RAG** grades the retri
 
 | Status | Capability |
 |---|---|
-| ✅ | LangGraph state machine with 8 nodes and conditional routing |
+| ✅ | LangGraph state machine with 10 nodes and conditional routing |
+| ✅ | `perceive`: photos → structured `ImageObservation` (equipment, make, model, fault codes, nameplate) |
+| ✅ | `condense`: follow-up questions rewritten into a standalone question using the last 6 turns |
 | ✅ | Per-passage LLM relevance grading (parallel, small model) |
 | ✅ | Query rewrite loop, per-tenant external fallback, "insufficient" refusal path |
 | ✅ | Knowledge refinement (decompose → filter → recompose into tagged strips) |
 | ✅ | Structured answer generation with citations and safety fields |
 | ✅ | Groundedness verification that removes unsupported steps |
 | ✅ | Stage streaming to the UI, confidence score, offline fake LLM for tests |
-| 🔜 | Prompt Shields on input, conversation memory for follow-ups, answer caching, Foundry evaluations in CI |
+| ✅ | OpenTelemetry span per node (`crag.<node>`) with tenant ID, no prompt content |
+| ✅ | Prompt Shields and moderation on the question (in the router, before the graph runs) |
+| 🔜 | Answer caching, Foundry evaluations in CI |
 
 ---
 
@@ -19,7 +23,11 @@ Plain RAG trusts whatever retrieval returns. **Corrective RAG** grades the retri
 
 ```mermaid
 flowchart TD
-    S((START)) --> R["retrieve<br/>KnowledgeStore.search<br/>(tenant filter, site and asset scope)"]
+    S((START)) --> HP{"photos<br/>attached?"}
+    HP -->|yes| P["perceive<br/>gpt-4.1 vision → ImageObservation<br/>fills blank asset type / model"]
+    HP -->|no| C
+    P --> C["condense<br/>history? → standalone question (grader)<br/>+ observation terms → search query"]
+    C --> R["retrieve<br/>KnowledgeStore.search<br/>(tenant filter, site and the user's own asset type)"]
     R --> G["grade<br/>LLM grader per passage<br/>→ relevant / partial / irrelevant"]
     G --> D{"verdict"}
     D -->|"correct<br/>≥ 2 relevant"| F["refine<br/>extract useful sentences<br/>as tagged strips"]
@@ -43,6 +51,8 @@ flowchart TD
 
 Source: `crag/graph.py` (`CragPipeline._build`, `route_after_grade`).
 
+`perceive` and `condense` are the conversational, multimodal front of the graph. After them the pipeline is the same text CRAG it always was, which keeps it testable. Design reasons are in [13](13-multimodal-and-conversation.md#2-graph-changes).
+
 ## 2. State
 
 ```mermaid
@@ -50,6 +60,12 @@ classDiagram
     class CragState {
         Tenant tenant
         TroubleshootRequest request
+        list~tuple~ history
+        list~ImageInput~ images
+        ImageObservation observation
+        str question
+        AssetType asset_type
+        str asset_model
         str query
         list~Passage~ passages
         list~Passage~ relevant
@@ -70,12 +86,14 @@ classDiagram
 
 | Node | Stage event | Model tier | Input → output | Failure behaviour |
 |---|---|---|---|---|
+| `perceive` | `perceiving`, then "Detected NC-SP24 · E4" | **chat** with vision | photos + question → `observation`; blank `asset_type` / `asset_model` filled | Failure → no observation, the turn continues text-only |
+| `condense` | `condensing` (only with history) | grader | last 6 (question, summary) pairs + new message → standalone `question`; `query` = question + observation terms | Failure → the message is used as-is |
 | `retrieve` | `retrieving` | – (embedding for the vector query) | query + scope → `passages` (top 8) | Exception → `error` event |
 | `grade` | `grading`, then `grading` with "n of m relevant" | **grader** (e.g. gpt-4.1-mini), 8 in parallel | each passage → relevance → `relevant`, `partial`, `verdict` | One failed grade counts as irrelevant. The run continues |
 | `rewrite` | `rewriting` | grader | original issue → expanded search query | Empty result → keep original query |
 | `external_search` | `external_search` | – | query → ≤ 3 external passages | Failure → no external passages |
 | `refine` | `refining` | chat | issue + passages → `strips[]` (cited sentences) | Strips citing unknown IDs are dropped |
-| `generate` | `generating` | **chat** (e.g. gpt-4.1) | issue + tenant safety policy + strips → `GeneratedAnswer` | Exception → `error` event |
+| `generate` | `generating` | **chat** (e.g. gpt-4.1) | issue + observation + tenant safety policy + strips (+ the photos) → `GeneratedAnswer` | Exception → `error` event |
 | `verify` | `verifying` | grader | strips + numbered steps → unsupported step numbers | Unsupported steps removed. None left → `insufficient` |
 | `insufficient` | – | – | → fixed safe answer (`cragPath = insufficient`) | – |
 
@@ -87,7 +105,9 @@ classDiagram
 | ≥ 1 relevant **or** ≥ 1 partial | `ambiguous` |
 | otherwise | `incorrect` |
 
-Grading always uses the technician's **original** question, even after a rewrite. The rewrite only widens recall; it does not change what counts as relevant.
+Grading always uses the **standalone question** (the technician's message, or its condensed form for a follow-up) plus the photo observation, even after a rewrite. The rewrite only widens recall; it does not change what counts as relevant.
+
+Retrieval filters only on the asset type the **user** chose. A type inferred from a photo is used in the query text, not as a filter, because a wrong inference would silently hide the right documents.
 
 ## 4. Three paths, walked through
 
@@ -132,7 +152,23 @@ sequenceDiagram
     Note over G: cragPath internal_plus_external, confidence ≤ 0.35
 ```
 
-### 4.3 Insufficient: refuse rather than guess
+### 4.3 Follow-up with a photo
+
+```mermaid
+sequenceDiagram
+    participant G as Graph
+    participant L as LLM
+    participant S as Search
+    Note over G: history: "Indoor unit shows E4" → "Spin the fan by hand, check CN7…"
+    G->>L: perceive (photo of the nameplate)
+    L-->>G: Northwind NC-SP24, E4, fan not moving
+    G->>L: condense "what if that doesn't fix it?" + history
+    L-->>G: "Northwind NC-SP24 E4 persists after checking the fan and CN7, next steps"
+    G->>S: standalone question + NC-SP24 E4
+    Note over G: grade → refine → generate → verify as in 4.1,<br/>the UI shows "Understood as …" and the observation card
+```
+
+### 4.4 Insufficient: refuse rather than guess
 
 With the external fallback disabled (or nothing found anywhere), the graph goes to `insufficient`. It returns a safe answer with **no steps**: the tenant's safety notice, LOTO, "requires certified technician", and "escalate to supervisor or OEM". `confidence = 0.1`.
 
@@ -151,6 +187,8 @@ classDiagram
         list~Citation~ citations
         CragPath cragPath
         float confidence
+        str standaloneQuestion
+        ImageObservation observation
     }
     class ResolutionStep {
         int order
@@ -165,10 +203,14 @@ classDiagram
         int page
         str url
         str snippet
+        str documentId
+        str pageImageUrl
     }
     ResolutionAnswer "1" *-- "many" ResolutionStep
     ResolutionAnswer "1" *-- "many" Citation
 ```
+
+`pageImageUrl` is a 10-minute read link to the rendered PDF page, added by the router after the graph finishes (the stored answer keeps only the blob path, and links are re-signed when a conversation is reloaded). `standaloneQuestion` is set only when `condense` changed the wording.
 
 Confidence is a simple, explainable heuristic (`verify` node):
 
@@ -184,11 +226,11 @@ clamped to [0.05, 1.0]; insufficient = 0.10
 
 | Concern | Handling (`crag/prompts.py`) |
 |---|---|
-| Prompt injection from documents or user text | All untrusted text is HTML-escaped inside `<question>`, `<passage>`, `<strip>` and `<step>` tags. System prompts say tag content is data |
+| Prompt injection from documents or user text | Prompt Shields screen the question before the graph runs. All untrusted text is HTML-escaped inside `<question>`, `<history_question>`, `<history_answer>`, `<image_observation>`, `<passage>`, `<strip>` and `<step>` tags. System prompts say tag content is data, including text read from a photo |
 | Hallucinated procedures | Generation may use **only** strips. Verification removes unsupported steps. With no strips the graph refuses |
 | Hazardous work | Generator must put LOTO/PPE first and set `requiresCertifiedTechnician` for refrigerant, high-voltage, gas and lift work. Tenant safety policy is injected |
 | Output format | JSON-schema structured output from Pydantic models, temperature 0 |
-| Cost | Grading, rewrite and verification use the small **grader** deployment. Only refine and generate use the large model |
+| Cost | Condense, grading, rewrite and verification use the small **grader** deployment. Only perceive, refine and generate use the large model; photos go to at most two calls (perceive and generate) |
 
 ## 7. Testing without Azure
 
@@ -199,5 +241,6 @@ clamped to [0.05, 1.0]; insufficient = 0.10
 - no fallback → `insufficient` with zero steps
 - a verifier that rejects a step → that step is removed and confidence drops
 - the SSE endpoint emits `session … final` with a well-formed answer
+- a follow-up is condensed using the history; a photo fills in the asset model; a vision failure falls back to text (`tests/test_multimodal.py`)
 
 🔜 **Quality evaluation:** golden Q&A sets per asset class, run through Azure AI Foundry evaluators (groundedness, relevance, retrieval) as a CI quality gate.

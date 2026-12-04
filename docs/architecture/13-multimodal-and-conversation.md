@@ -110,6 +110,33 @@ flowchart LR
 
 ## 5. Configuration
 
-New settings are in `apps/api/.env.example` under "Multimodal" and "Conversations and limits". New Azure resources (Speech, Content Safety, the gpt-image-1 deployment, the Cosmos `conversations` container, blob lifecycle rules and RBAC) are in [`infra/bicep/multimodal.bicep`](../../infra/bicep/multimodal.bicep).
+New settings are in `apps/api/.env.example` under "Multimodal" and "Conversations and limits". New Azure resources (Speech, Content Safety, the gpt-image-1 deployment, the Cosmos `conversations` container, blob lifecycle rules, and RBAC for the API and the worker) are in [`infra/bicep/multimodal.bicep`](../../infra/bicep/multimodal.bicep). The step-by-step guides ([09](09-deploy-to-azure.md) step 4b, [10](10-free-tier-azure.md) step 4b) do the same with `az` commands, using one multi-service AI Services resource for Speech and Content Safety.
 
 Per-tenant settings on the tenant record: `imageGenerationEnabled`, `speechLocale`, `speechVoice`, `speechPhrases`.
+
+## 6. Deployment notes and live results
+
+What it takes to run this in Azure, learned from the free-tier deployment ([10](10-free-tier-azure.md), [11](11-deployment-choices.md)):
+
+| Need | Why it matters |
+|---|---|
+| `SPEECH_ENDPOINT` and `CONTENT_SAFETY_ENDPOINT` set to the resource's **custom subdomain** (`https://<name>.cognitiveservices.azure.com`) | Entra tokens are only accepted there. A multi-service Azure AI Services (Foundry) resource serves both from one endpoint |
+| API identity: **Cognitive Services User** on that resource | Without it Speech returns 502 and Content Safety fails closed, so every question is refused |
+| Worker identity: **Storage Blob Data Contributor** | It writes `pages/{docId}/{n}.png`. With read-only access, ingestion still succeeds but the document says "page images could not be rendered" |
+| Cosmos `conversations` container, partition `/tenantId`, TTL on | Memory and session reload |
+| A vision-capable chat deployment | `perceive` and `generate` send photos (gpt-4.1 and gpt-4.1-mini both work) |
+
+Verified on the deployed app (December 2026), on gpt-4.1-mini:
+
+| Flow | Result |
+|---|---|
+| Text question | Grounded answer with citations, about 13 s end to end |
+| Follow-up | Condensed into a standalone question |
+| Nameplate and display photo | Read as NC-SP24 with E4, and used for retrieval |
+| Voice in | About 4 s; fault codes transcribed correctly |
+| Voice out | MP3, about 8–9 s for a full answer |
+| Jailbreak | Blocked by Prompt Shields, not stored |
+| Session reload | Conversation restored |
+| PDF page images | All 3 pages of the sample PDF rendered by the worker; the cited page shows as a thumbnail and opens full size |
+
+Two things to know when demoing: Document Intelligence **F0** indexes only the first 2 pages of a PDF (every page still gets an image), and when the same content is uploaded as both `.md` and `.pdf`, the `.md` chunks often rank higher, so a thumbnail only appears when the PDF is the cited source.

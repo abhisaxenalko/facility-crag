@@ -2,18 +2,21 @@
 // deployment (the base resources are created with the az steps in docs/architecture/09).
 //
 //   az deployment group create -g $RG -f infra/bicep/multimodal.bicep \
-//     -p namePrefix=fa-dev apiPrincipalId=$API_MI_PRINCIPAL \
+//     -p namePrefix=fa-dev apiPrincipalId=$API_MI_PRINCIPAL workerPrincipalId=$WRK_MI_PRINCIPAL \
 //        openAiAccountName=$AOAI cosmosAccountName=$COSMOS storageAccountName=$STORAGE \
 //        tenantContainers='["t-contoso"]'
 //
 // Everything uses Entra ID only (disableLocalAuth): the API's managed identity gets
-// "Cognitive Services User" on Speech and Content Safety. No keys are created or stored.
+// "Cognitive Services User" on Speech and Content Safety, and the worker's identity gets
+// "Storage Blob Data Contributor" so it can write rendered PDF pages. No keys are created or stored.
 
 @description('Short prefix for new resource names, e.g. fa-dev')
 param namePrefix string
 param location string = resourceGroup().location
 @description('Object id of the API container app managed identity')
 param apiPrincipalId string
+@description('Object id of the worker managed identity; it needs write access to save PDF page images. Leave empty to skip.')
+param workerPrincipalId string = ''
 param openAiAccountName string
 param cosmosAccountName string
 param cosmosDatabaseName string = 'facility'
@@ -29,6 +32,7 @@ param publicNetworkAccess string = 'Enabled'
 param deployImageModel bool = true
 
 var cognitiveServicesUser = 'a97b65f3-24c7-4388-baec-2e87135dc908'
+var storageBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 
 resource speech 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
   name: '${namePrefix}-speech'
@@ -110,6 +114,16 @@ resource conversations 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/conta
 
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' existing = {
   name: storageAccountName
+}
+
+resource workerCanWritePages 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(workerPrincipalId)) {
+  name: guid(storage.id, workerPrincipalId, storageBlobDataContributor)
+  scope: storage
+  properties: {
+    principalId: workerPrincipalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataContributor)
+  }
 }
 
 // Note: an account has one management policy; merge with any existing rules before deploying.

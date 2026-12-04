@@ -99,7 +99,7 @@ To see page images, upload `samples/knowledge-base/northwind-nc-sp-split-ac-serv
 
 For **UI-only** work, set `VITE_API_MODE=mock`: the browser simulates everything, including photo, voice (browser speech engine) and illustrations.
 
-**On Azure:** deploy the base resources ([09](docs/architecture/09-deploy-to-azure.md), or the low-cost variant in [10](docs/architecture/10-free-tier-azure.md)), then `infra/bicep/multimodal.bicep`. Set the endpoints from `apps/api/.env.example` and `APP_MODE=azure`.
+**On Azure:** follow [09](docs/architecture/09-deploy-to-azure.md), or the low-cost variant in [10](docs/architecture/10-free-tier-azure.md). Both include the multimodal steps: Speech and Content Safety (step 4b), the `conversations` container, and the roles (the worker needs Blob write access for page images). `infra/bicep/multimodal.bicep` does the same as code. Content Safety fails closed, so set `CONTENT_SAFETY_ENDPOINT` or every question is refused.
 
 ## Tests
 

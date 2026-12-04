@@ -58,6 +58,8 @@ See the [hierarchy picture](images/azure-hierarchy.svg).
 
 **Why here.** The *corrective* part of Corrective RAG is the grader: it asks "is this passage relevant? yes or no" for every retrieved passage. That's a small, simple task, so a cheap, fast model is enough. On the free setup we use the same mini model for answers too, to keep costs in cents. The embedding model's default quota was too low for a 64-chunk batch (about 45K tokens per request), so we raised it.
 
+**The same resource also serves Speech and Content Safety.** A Foundry (Azure AI Services) resource is multi-service, so `SPEECH_ENDPOINT` and `CONTENT_SAFETY_ENDPOINT` both point at `https://rag-facilityassist.cognitiveservices.azure.com`. The API's identity has **Cognitive Services User** on it, and every call uses an Entra token on that **custom subdomain** (regional endpoints don't accept Entra tokens). gpt-4.1-mini also reads photos, so vision needs no extra deployment. `gpt-image-1` illustrations are not deployed: the model needs separate approval, and every tenant has the flag off.
+
 **Change it when.** Answer quality matters more than cost: point `AZURE_OPENAI_CHAT_DEPLOYMENT` at a larger model, and keep the grader on mini. You see 429 errors: raise TPM, or add a second deployment. A customer forbids processing outside their region: use Standard or Data Zone deployments instead of Global.
 
 ---
@@ -95,17 +97,19 @@ See the [hierarchy picture](images/azure-hierarchy.svg).
 
 ## 5. Cosmos DB (free tier)
 
-**Choice.** One account with the free tier, database `facility` with **1,000 RU/s shared** across three containers:
+**Choice.** One account with the free tier, database `facility` with **1,000 RU/s shared** across four containers:
 
 | Container | Partition key |
 |---|---|
 | `tenants` | `/id` |
 | `documents` | `/tenantId` |
 | `feedback` | `/tenantId` |
+| `conversations` | `/tenantId`, TTL on (each item expires after 30 days) |
 
 **Core concept.**
 - **Request Units (RU)** are Cosmos DB's currency. Every read and write costs RUs: a small point read is about 1 RU, and the upload status update you saw in the worker log cost about 11.6 RU.
-- **Shared (database-level) throughput** lets containers share one RU budget. Dedicated throughput needs at least 400 RU/s *per container*: 3 × 400 = 1,200, more than the free 1,000.
+- **Shared (database-level) throughput** lets containers share one RU budget. Dedicated throughput needs at least 400 RU/s *per container*: 4 × 400 = 1,600, more than the free 1,000.
+- **Item TTL** deletes old conversations automatically. The container has TTL switched on with no default (`--ttl -1`), and each conversation carries its own `ttl`, so retention is a setting, not a clean-up job.
 - **Partition key** decides how data is spread out and which queries are cheap. With `/tenantId`, all of one customer's data sits in one logical partition. "List my documents" stays inside that partition, and a query can't accidentally scan other tenants.
 - The free tier applies only to **provisioned** throughput, not serverless, and only to one account per subscription.
 
@@ -127,7 +131,9 @@ See the [hierarchy picture](images/azure-hierarchy.svg).
 
 **Why here.** Disabling keys removes the most common Azure data leak: a leaked account key unlocks everything. A container per tenant gives a clean boundary and makes "delete this customer" one operation.
 
-**Change it when.** You need resilience against a datacenter outage (ZRS) or a regional one (GRS). You need lifecycle rules, such as moving old manuals to the cool tier.
+**More than uploads now.** The same per-tenant container also holds rendered PDF pages (`pages/`, written by the worker), chat photos (`chat/<user>/<session>/`) and illustrations (`generated/…`). Everything the browser displays uses a **read-only** SAS for one blob, valid 10 minutes. Photos are uploaded with a write-only SAS, and the API checks the path belongs to the caller before reading it.
+
+**Change it when.** You need resilience against a datacenter outage (ZRS) or a regional one (GRS). You need more lifecycle rules, such as moving old manuals to the cool tier (`infra/bicep/multimodal.bicep` already deletes `chat/` and `generated/` after 30 days).
 
 ---
 
@@ -180,9 +186,13 @@ flowchart LR
   | | API | Worker |
   |---|---|---|
   | Search | read (*Data Reader*) | write (*Data Contributor*) |
-  | Blob | issue SAS (*Data Contributor*) | read (*Data Reader*) |
+  | Blob | issue SAS, rewrite photos (*Data Contributor*) | read files, write page images (*Data Contributor*) |
   | Service Bus | send | receive |
   | Document Intelligence | none | *Cognitive Services User* |
+  | Speech + Content Safety | *Cognitive Services User* | none |
+  | Cosmos DB | tenants, documents, feedback, conversations | document status |
+
+  The worker started with *Data Reader* on Blob. Page images need it to **write**, so it was raised to *Data Contributor*; until then ingestion succeeded but every PDF showed "page images could not be rendered".
 
   If one identity is compromised, the damage is limited to that job.
 - **User-assigned vs system-assigned identity:**
@@ -327,12 +337,13 @@ GitHub signs in to Azure as `id-fa-github` through a **federated credential**. T
 - Token usage from **Azure OpenAI metrics**: Processed Prompt Tokens and Generated Completion Tokens, split by deployment.
 - Money from **Cost Management** (grouped by meter), with a **budget alert**.
 - Container logs in Log Analytics.
-- Application Insights tracing is wired in the code but **off** for now.
+- Application Insights is wired in the code but **off** for now (no connection string set).
 
 **Core concept.**
 - **Usage and cost are different systems.** Metrics are near-real-time counts. Cost appears 8–24 hours later, after pricing is applied.
 - **Free-credit accounts** draw from the credit first and stop resources when it, or the 30-day period, ends. They never charge the card unless you upgrade.
-- **Tracing** (OpenTelemetry, viewed in Application Insights or Foundry) would show each question as a timeline (retrieve → grade → rewrite → answer) with tokens per step. That's the next observability step.
+- **Tracing.** Each CRAG node already emits an OpenTelemetry span (`crag.perceive`, `crag.condense`, `crag.retrieve`, …) tagged with the tenant ID. Setting `APPLICATIONINSIGHTS_CONNECTION_STRING` shows each question as a timeline. Token counts per step are the next addition.
+- **Multimodal costs** on this setup: speech is charged per audio hour (transcription) and per character (voice), Content Safety per call. For demo use these are cents.
 
 **Change it when.** Before real users: turn on Application Insights, add per-step spans and token counts, and alert on error rate and 429s.
 
@@ -343,10 +354,10 @@ GitHub signs in to Azure as `id-fa-github` through a **federated credential**. T
 | # | Step | Choice | Core concept |
 |---|---|---|---|
 | 1 | Structure | One resource group, one region | Tenant, subscription, group and region are different boundaries |
-| 2 | Models | gpt-4.1-mini (Global Standard), text-embedding-3-large | Deployments, TPM quotas, a cheap grader model |
+| 2 | Models | gpt-4.1-mini (Global Standard, also vision), text-embedding-3-large; same resource for Speech and Content Safety | Deployments, TPM quotas, a cheap grader model, multi-service endpoint |
 | 3 | Document reading | Document Intelligence F0, layout | OCR plus reading order and tables |
 | 4 | Search | AI Search Free, hybrid, no semantic ranker | BM25 + vectors + RRF; tenant filter as security |
-| 5 | Database | Cosmos free tier, shared 1,000 RU/s, `/tenantId` | RUs, shared throughput, partition key = tenant |
+| 5 | Database | Cosmos free tier, shared 1,000 RU/s, `/tenantId`, TTL for conversations | RUs, shared throughput, partition key = tenant, item TTL |
 | 6 | Files | Blob, keys off, user delegation SAS, container per tenant | Valet key pattern, CORS |
 | 7 | Queue | Service Bus Basic, 5-min lock, DLQ after 10 | Load leveling, peek-lock, at-least-once, poison messages |
 | 8 | Access | Managed identities, role split by job | Keyless, control vs data plane, least privilege |
@@ -356,7 +367,7 @@ GitHub signs in to Azure as `id-fa-github` through a **federated credential**. T
 | 12 | Hosting | Container Apps (0–2), SWA Free, ACR Basic | Scale to zero, KEDA, one image with two commands |
 | 13 | Image build | Docker on laptop, then GitHub runners | Build anywhere; ACR Tasks blocked on free credit |
 | 14 | CI/CD | GitHub Actions + OIDC, SHA tags | Federated identity, test gate, rollback |
-| 15 | Cost & monitoring | Metrics, Cost analysis, budget | Usage ≠ cost; tracing next |
+| 15 | Cost & monitoring | Metrics, Cost analysis, budget | Usage ≠ cost; spans per node ready, App Insights next |
 
 Related reading:
 - Design in depth: [02 · Identity and tenancy](02-identity-and-tenancy.md), [05 · Retrieval](05-retrieval.md), [06 · Ingestion](06-ingestion.md), [08 · Infrastructure and operations](08-infrastructure-and-operations.md)

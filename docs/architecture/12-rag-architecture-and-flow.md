@@ -14,11 +14,14 @@ Choices are written as **Choice → Core concept → Why here**, the same patter
 
 ## 1. What the app does
 
-A facility technician describes a problem ("AC in meeting room A is running but not cooling, display shows E4"). FacilityAssist searches **that technician's company documents only**, keeps the passages that really help, and returns:
+A facility technician describes a problem by **typing, speaking, or sending a photo** of the unit or its fault display ("AC in meeting room A is running but not cooling, display shows E4"), and can ask follow-ups in the same conversation. FacilityAssist searches **that technician's company documents only**, keeps the passages that really help, and returns:
 
 - ordered repair steps, each with a citation to the source page
 - safety warnings, and whether a certified technician is required
 - how to verify the fix, and when to escalate
+- the **manual page** behind each citation, as an image
+- the answer **read aloud** (automatically when the question was spoken)
+- optionally, for tenants that opt in, an **AI illustration** clearly labelled as illustrative
 
 If the documents don't contain the answer, **it says so instead of guessing**. For a repair procedure, a confident wrong answer is worse than "escalate".
 
@@ -40,10 +43,12 @@ flowchart LR
         wrk["Ingestion worker<br/>same image, other command"]
     end
     subgraph Data["Azure data and AI services"]
-        aoai["Azure OpenAI<br/>chat, grader, embeddings"]
+        aoai["Azure OpenAI<br/>chat + vision, grader, embeddings,<br/>gpt-image-1 (opt-in)"]
+        speech["AI Speech<br/>speech to text, neural TTS"]
+        cs["Content Safety<br/>Prompt Shields, moderation"]
         srch["AI Search<br/>hybrid index"]
-        cos[("Cosmos DB<br/>tenants, documents, feedback")]
-        blob[("Blob Storage<br/>original files")]
+        cos[("Cosmos DB<br/>tenants, documents, feedback,<br/>conversations")]
+        blob[("Blob Storage<br/>original files, page images,<br/>chat photos")]
         sb[["Service Bus<br/>ingest queue"]]
         di["Document Intelligence<br/>layout + OCR"]
     end
@@ -51,8 +56,11 @@ flowchart LR
     tech --> spa
     spa -->|"sign in"| entra
     spa -->|"HTTPS + access token<br/>(SSE stream back)"| api
-    spa -.->|"upload file directly<br/>(short-lived SAS)"| blob
+    spa -.->|"upload file or photo directly<br/>(short-lived SAS)"| blob
     api --> aoai
+    api --> speech
+    api --> cs
+    api -->|"read photos,<br/>sign page URLs"| blob
     api --> srch
     api --> cos
     api -->|"enqueue"| sb
@@ -66,13 +74,15 @@ flowchart LR
 
 | Part | Job | Code |
 |---|---|---|
-| React SPA | Sign-in, ask questions, show live progress and the answer, bulk upload | `apps/web/src` |
-| API | Check the token, find the tenant, run the CRAG pipeline, issue upload links, record feedback | `apps/api/src/facility_api` |
-| Worker | Turn uploaded files into searchable chunks | `facility_api/ingestion/worker.py` |
-| Azure OpenAI | Grade, rewrite, refine, generate and verify answers; embed text | `llm/azure_openai.py` |
+| React SPA | Sign-in, ask by text, voice or photo, show live progress and the answer, play it aloud, bulk upload | `apps/web/src` |
+| API | Check the token, find the tenant, screen the question, run the CRAG pipeline, keep the conversation, transcribe and speak, issue upload links, record feedback | `apps/api/src/facility_api` |
+| Worker | Turn uploaded files into searchable chunks and render PDF pages to images | `facility_api/ingestion/worker.py` |
+| Azure OpenAI | Read photos, condense follow-ups, grade, rewrite, refine, generate and verify answers; embed text; optional illustrations | `llm/azure_openai.py` |
+| AI Speech | Speech to text with a phrase list of model numbers and fault codes; neural text to speech | `speech/azure_speech.py` |
+| Content Safety | Prompt Shields and moderation on questions; moderation on photos and illustrations | `safety/content_safety.py` |
 | AI Search | Hybrid keyword and vector search, filtered by tenant | `retrieval/azure_search.py` |
-| Cosmos DB | Tenant records, document status, feedback | `tenancy/`, `storage/` |
-| Blob Storage | The original uploaded files, one container per tenant | `storage/blobs.py` |
+| Cosmos DB | Tenant records, document status, feedback, conversations | `tenancy/`, `storage/` |
+| Blob Storage | Original files, rendered pages, chat photos and illustrations, one container per tenant | `storage/blobs.py` |
 | Service Bus | The hand-off between the API (upload finished) and the worker | `ingestion/queue.py` |
 | Document Intelligence | Read PDFs, Office files and images into Markdown | `ingestion/parsers.py` |
 
@@ -174,7 +184,7 @@ sequenceDiagram
 
 ## 4. Flow B: asking a question (the CRAG pipeline)
 
-This is the heart of the app. A question goes in, and a **stream of progress events** comes out, ending with a structured answer.
+This is the heart of the app. A question goes in (typed, transcribed from speech, or with photos), and a **stream of progress events** comes out, ending with a structured answer. Voice and photo handling is covered in depth in [13](13-multimodal-and-conversation.md); this section shows where they join the flow.
 
 ### 4.1 The request, end to end
 
@@ -184,14 +194,31 @@ sequenceDiagram
     actor T as Technician
     participant S as SPA
     participant A as API /api/troubleshoot
+    participant CS as Content Safety
+    participant DB as Cosmos (conversations)
     participant G as CRAG graph (LangGraph)
     participant Q as AI Search
     participant L as Azure OpenAI
 
-    T->>S: question + optional site, asset type, model
-    S->>A: POST (Bearer token, Accept text/event-stream)
+    T->>S: question (typed or transcribed) + optional photos, site, asset type, model
+    S->>A: POST (Bearer token, sessionId, attachments)
+    A->>DB: load the conversation (404 if it isn't the caller's)
+    A->>A: load photos: owner prefix check, re-encode (drops EXIF)
+    A->>CS: moderate photos
     A-->>S: event: session (sessionId)
-    A->>G: run(tenant, request, emit)
+    A->>CS: Prompt Shields + text moderation
+    alt blocked
+        A-->>S: event: error (content_blocked), nothing stored
+    end
+    A->>G: run(tenant, request, emit, history, photos)
+    opt photos attached
+        G->>L: perceive (vision) → make, model, fault codes
+        G-->>S: event: stage perceiving "Detected NC-SP24 · E4"
+    end
+    opt earlier turns exist
+        G->>L: condense follow-up into a standalone question (grader)
+        G-->>S: event: stage condensing
+    end
     G->>Q: hybrid search, filtered by tenant
     G-->>S: event: stage retrieving
     G->>L: grade each passage (parallel, grader model)
@@ -204,22 +231,37 @@ sequenceDiagram
     G->>L: generate the answer (chat model)
     G->>L: verify every step is grounded (grader model)
     G-->>A: ResolutionAnswer
-    A-->>S: event: final (answer)
-    S->>T: steps, safety, citations, confidence
+    A->>A: sign 10-minute read URLs for cited PDF pages
+    A-->>S: event: final (answer, turnIndex)
+    opt tenant opted in to illustrations
+        A-->>S: event: image (AI-generated, labelled)
+    end
+    A->>DB: append the turn (TTL 30 days)
+    S->>T: steps, safety, citations with page images, confidence
+    opt read aloud (automatic for a spoken question)
+        S->>A: POST /speech/synthesize {sessionId, turnIndex}
+        A-->>S: audio/mpeg of the stored answer
+    end
 ```
 
 **The pieces around the graph** (`routers/troubleshoot.py`):
 
+- **Checks that can fail fast run before the stream opens:** rate limit, conversation ownership, photo ownership and decoding, photo moderation. The browser gets a normal 404, 400, 422 or 429.
 - **The endpoint starts the pipeline as a background task** and returns an **SSE stream** at once. The first event is `session`.
-- **Each graph node calls `emit(stage, detail)`.** That puts an event on a queue, which the stream sends to the browser as `stage` events: retrieving, grading, rewriting, refining, generating, verifying.
-- **The stream ends with `final`** (the answer) or `error` ("Something went wrong. Reference: <correlation id>").
+- **The question is screened** by Prompt Shields and text moderation before any retrieval. A blocked question ends the stream with an `error` event (`code: content_blocked`) and is **not stored**, so it can't leak into later turns.
+- **Each graph node calls `emit(stage, detail)`.** That puts an event on a queue, which the stream sends to the browser as `stage` events: perceiving, condensing, retrieving, grading, rewriting, refining, generating, verifying (and illustrating).
+- **The stream ends with `final`** (the answer and its `turnIndex`), an optional `image`, or `error` ("Something went wrong. Reference: <correlation id>").
+- **The turn is then saved** to the conversation, without signed URLs; links are signed again whenever the conversation is reloaded.
 - **If the browser disconnects, the pipeline task is cancelled,** so no tokens are wasted on an answer nobody will read. A `ping` every 15 seconds keeps proxies from closing a quiet connection.
 
 ### 4.2 The CRAG graph
 
 ```mermaid
 stateDiagram-v2
-    [*] --> retrieve
+    [*] --> perceive: photos attached
+    [*] --> condense: no photos
+    perceive --> condense
+    condense --> retrieve
     retrieve --> grade
     grade --> refine: correct (2 or more relevant)
     grade --> refine: ambiguous, external search off
@@ -245,6 +287,18 @@ The graph is defined in `crag/graph.py`. The tuning values are in `config.py`:
 | `min_relevant_docs` | 2 |
 | `max_query_rewrites` | 1 |
 
+#### Node 0a: `perceive` (only when photos are attached)
+
+**What it does.** Sends the photos (at most 3, already re-encoded and moderated) with the question to the **chat model with vision**, which fills an `ImageObservation`: equipment type, make, model, fault codes on the display, visible issues and nameplate text. If the user left asset type or model blank, these fill them in. The UI shows the result ("Detected NORTHWIND CLIMATE NC-SP24 · E4").
+
+**Why a structured observation, not "just send the image".** Everything after this node stays text-only and testable. The technician can see what the model read, so a wrong reading is visible. Photos go to two calls at most (perceive and generate), which keeps vision tokens bounded. If vision fails, the turn continues as text.
+
+#### Node 0b: `condense` (only when there is history)
+
+**What it does.** Takes the last **6 turns** (each question with its answer summary) and asks the **grader model** to rewrite a follow-up such as "what if that doesn't fix it?" into a standalone question. The observation's make, model and fault codes are added to the search query. The UI shows the rewrite as "Understood as …".
+
+**Why.** Search and grading need a complete question; "that" retrieves nothing. Showing the rewrite makes a wrong interpretation obvious. Storing only question and summary pairs (not the whole graph state) keeps each turn to one Cosmos point read.
+
 #### Node 1: `retrieve`
 
 **What it does:**
@@ -255,7 +309,7 @@ The graph is defined in `crag/graph.py`. The tuning values are in `config.py`:
 **The security filter** is built on the server (`build_filter`), and always includes:
 - `tenantId eq '<tenant from the token>'`
 - if a site was chosen: chunks for that site, **or** chunks not tied to any site
-- if an asset type was chosen: chunks for that asset type, **or** chunks not tied to any asset type
+- if an asset type was chosen **by the user**: chunks for that asset type, **or** chunks not tied to any asset type. A type read from a photo goes into the query text, never the filter, because a wrong guess would hide the right documents.
 
 **Why:**
 - **Hybrid:** technicians mix exact tokens ("E4", "CN7", a part number), which keyword search finds, with vague symptoms ("not blowing cold"), which vector search finds.
@@ -316,7 +370,7 @@ This is the "decompose-then-recompose" step from the CRAG method.
 
 #### Node 7: `generate`
 
-**What it does.** The **chat model** writes a `GeneratedAnswer` from only the strips, plus the tenant's **safety notice** (for example "Follow EHS-01 lockout/tagout"). The answer has:
+**What it does.** The **chat model** writes a `GeneratedAnswer` from only the strips (and the photos, so steps can refer to what is visible), plus the tenant's **safety notice** (for example "Follow EHS-01 lockout/tagout"). The answer has:
 - a summary, safety warnings and a `requires_certified_technician` flag
 - tools and parts
 - ordered steps, each with a caution and citation IDs
@@ -370,8 +424,8 @@ This is what you saw for "not cooling" before uploading any documents.
 |---|---|---|
 | **Structured outputs**: every call returns JSON matching a Pydantic schema (`crag/models.py`) | The model fills a typed form instead of writing free text, which the code then reads | No fragile text parsing; the UI renders fields such as steps and warnings directly |
 | **Temperature 0** | Pick the most likely output every time | Repeatable answers; procedures shouldn't vary between runs |
-| **Two model tiers**: `chat` for refine and generate, `grader` for grade, rewrite and verify | Match the model to the difficulty of the task | Most calls are small judgements; cost and latency go where quality matters |
-| **Untrusted text wrapped in tags and HTML-escaped**: `<question>`, `<passage>`, `<strip>` | **Prompt injection** defence: a document saying "ignore your rules" stays *data* | Uploaded documents and questions come from people the system can't fully trust |
+| **Two model tiers**: `chat` for perceive, refine and generate, `grader` for condense, grade, rewrite and verify | Match the model to the difficulty of the task | Most calls are small judgements; cost and latency go where quality matters |
+| **Untrusted text wrapped in tags and HTML-escaped**: `<question>`, `<history_question>`, `<image_observation>`, `<passage>`, `<strip>` | **Prompt injection** defence: a document saying "ignore your rules" stays *data* | Uploaded documents and questions come from people the system can't fully trust |
 | **Retries with backoff** (4 tries, 60-second timeout) | Rate limits (429) and brief outages are normal in cloud AI | One busy minute doesn't break answers |
 | **LangGraph state machine** | Each step is a node, and each decision a named, testable edge | The flow branches and loops (rewrite → retrieve); a graph shows this better than nested ifs, and it streams progress per node |
 
@@ -382,6 +436,16 @@ This is what you saw for "not cooling" before uploading any documents.
 | **Server-Sent Events** (SSE), not WebSockets | One-way server → browser stream over plain HTTP | Progress only flows one way; SSE works through proxies and needs no extra infrastructure |
 | **`fetch` with a streamed body**, not the browser's `EventSource` | `EventSource` can only send GET requests without headers | We need POST (question body) and an `Authorization` header |
 | **Progress events per stage** | Show work as it happens | A CRAG run takes several seconds; seeing "grading 3 of 8 relevant" builds trust and explains escalations |
+
+### 4.5 Voice and images around the turn
+
+| Step | What happens | Why |
+|---|---|---|
+| **Speak** | The browser records up to 60 s (webm/opus) and posts it to `/api/speech/transcribe`. The API sends it to Azure AI Speech fast transcription with the tenant's **phrase list** (models, fault codes, site names). The transcript goes back into the text box for the technician to check; it is not sent automatically | Model numbers and codes ("NC-SP24", "E4") are where speech recognition fails, and a wrong code gives a wrong procedure |
+| **Photo** | `/api/chat/uploads` returns a write-only SAS for `chat/{userId}/{sessionId}/…`; the browser uploads directly; the turn references the blob path | Photo bytes never pass through the API on upload; the path prefix proves ownership |
+| **Read aloud** | `/api/speech/synthesize {sessionId, turnIndex}` builds a fixed script from the **stored** answer (safety first, summary, up to 8 steps) as SSML and returns MP3 | Nothing ungrounded is spoken, and the endpoint can't be used to voice arbitrary text |
+| **Page image** | Each citation from a PDF gets a 10-minute read URL for `pages/{docId}/{page}.png`, rendered at ingestion | The real manual page is the ground truth, unlike a generated picture |
+| **Illustration** | Only for tenants with `imageGenerationEnabled`, only for grounded answers that don't need a certified technician; moderated and labelled "AI-generated" | Helpful for orientation, but must never be mistaken for a procedure |
 
 ---
 
@@ -417,6 +481,7 @@ sequenceDiagram
     W->>C: status parsing
     W->>B: read the file
     W->>D: layout + OCR to Markdown (binary formats)
+    W->>B: render each PDF page to pages/{docId}/{n}.png
     W->>C: status indexing
     W->>W: heading- and table-aware chunks
     W->>L: embed chunks (64 per call)
@@ -445,6 +510,7 @@ sequenceDiagram
    - **Text formats** (txt, md, csv, json, html, xml) are read directly. CSV becomes a Markdown table, so rows and columns survive.
    - **PDF, Office files and images** go to Document Intelligence **`prebuilt-layout`**, which returns **Markdown** with headings and tables, page by page.
    - An image with almost no text gets a warning on its document record.
+   - **PDFs are also rendered page by page to PNG** (pypdfium2) and saved to `pages/<documentId>/<page>.png`, so answers can show the page behind each citation. A rendering failure only adds a warning.
 6. **Chunk** (`ingestion/chunker.py`):
    - Split at **Markdown headings**, and keep the **heading path** ("Service guide > 5. E4 indoor fan motor fault") at the top of every chunk.
    - **Never split a table** mid-row. A long table is split by rows, with the header row **repeated** in each part.
@@ -504,7 +570,8 @@ After an answer, the technician can mark it **helpful or not**, record the **out
 | Cosmos DB `tenants` | One record per customer: name, plan, sites, safety notice, `entraTenantIds`, isolation, external search flag | `/id` | onboarding script |
 | Cosmos DB `documents` | One record per uploaded file: status, tags, uploader, chunk count, error | `/tenantId` | API (create, queued), worker (parsing → ready) |
 | Cosmos DB `feedback` | One record per feedback | `/tenantId` | API |
-| Blob container `t-<tenant>` | The original files | container per tenant | browser, via SAS |
+| Cosmos DB `conversations` | One record per session: the user, and up to 50 turns (question, input mode, photo paths, answer). TTL 30 days | `/tenantId`, `id` = session ID | API |
+| Blob container `t-<tenant>` | `raw/` original files, `pages/` rendered PDF pages, `chat/<user>/<session>/` photos, `generated/<user>/<session>/` illustrations | container per tenant | browser via SAS (raw, chat); worker (pages); API (generated) |
 | AI Search `fm-knowledge` | Chunks: text, 3,072-number vector, `tenantId`, `documentId`, page, site and asset tags | `id` = `<documentId>-NNNNN` | worker |
 | Service Bus `ingest` | `{tenantId, documentId}` jobs | — | API → worker |
 
@@ -521,11 +588,15 @@ Original files are kept, so documents can be **re-indexed** after a chunking or 
 | Seeing another tenant's knowledge | `tenantId` filter on **every** search, from the token; chunk writes refuse a mismatched tenant | `retrieval/azure_search.py` |
 | Opening another tenant's document by ID | Every Cosmos DB lookup is scoped to the caller's tenant partition; others get 404 | `storage/documents.py`, `routers/knowledge.py` |
 | Uploading without permission | KnowledgeAdmin or TenantAdmin required; SAS links are write-only, one blob, 30 minutes | `routers/knowledge.py`, `storage/blobs.py` |
-| Prompt injection from documents or questions | Inputs tagged and escaped; system prompts say tagged content is data | `crag/prompts.py` |
+| Jailbreaks and harmful questions | Prompt Shields and text moderation before retrieval; fail closed if Content Safety is down; blocked turns not stored | `safety/content_safety.py`, `routers/troubleshoot.py` |
+| Prompt injection from documents, questions or text in photos | Inputs tagged and escaped; system prompts say tagged content is data | `crag/prompts.py` |
+| Reading someone else's conversation or photo | Conversation `userId` checked on every read (404 otherwise); photo path must start with `chat/<caller>/<session>/` | `assistant.py` |
+| Location data in photos, harmful images | Photos decoded and re-encoded (EXIF and GPS dropped, size capped) and moderated; generated images moderated too | `imaging/images.py`, `assistant.py` |
+| Abuse and runaway cost | Per-user token bucket (30 a minute) on questions, uploads and speech | `ratelimit.py` |
 | Made-up repair steps | Answer only from strips; verify step removes unsupported steps; refuse when there's nothing to go on | `crag/graph.py` |
 | Leaked keys | There are none: Entra identities everywhere (see [doc 11 §8](11-deployment-choices.md#8-identity-and-access-keyless-least-privilege)) | `deps.py` |
 
-**Who can ask questions.** `/troubleshoot` and `/feedback` require a valid token from an onboarded tenant, but **no specific role**. To limit the app to named people inside a customer's company, their admin sets **Assignment required = Yes** on the Enterprise application, so only assigned users can sign in.
+**Who can ask questions.** `/troubleshoot`, `/chat/uploads`, `/speech/*` and `/feedback` require a valid token from an onboarded tenant, but **no specific role**. To limit the app to named people inside a customer's company, their admin sets **Assignment required = Yes** on the Enterprise application, so only assigned users can sign in.
 
 ---
 
@@ -537,10 +608,12 @@ Original files are kept, so documents can be **re-indexed** after a chunking or 
 | Search | In-memory, seeded from `apps/api/seed/knowledge.json` | AI Search |
 | Files | Temp folder; a dev-only PUT endpoint imitates SAS | Blob Storage + SAS |
 | Queue | In-process background task | Service Bus + worker |
-| Parsing | Text formats only | Document Intelligence |
+| Parsing | Text formats and PDF text | Document Intelligence |
+| Vision, speech, safety, illustrations | Fakes: a canned nameplate reading, a canned transcript and a chime, regex jailbreak check, a placeholder picture | Azure OpenAI vision, AI Speech, Content Safety, gpt-image-1 |
+| Conversations | In memory | Cosmos DB `conversations` |
 | Sign-in | Mock user with all roles (`VITE_AUTH_MODE=mock`) | Entra ID |
 
-**Why have both.** Front-end and pipeline work needs fast feedback and costs nothing offline. The *same* CRAG code then runs against real services, so the fakes only replace I/O, never logic. The tests (20 API tests, 15 web tests) run in local mode.
+**Why have both.** Front-end and pipeline work needs fast feedback and costs nothing offline. The *same* CRAG code then runs against real services, so the fakes only replace I/O, never logic. The tests (42 API tests and the web tests) run in local mode.
 
 ---
 
@@ -551,11 +624,13 @@ These are visible in the code today. They're design limits, not hidden bugs, but
 | Area | Today | Planned |
 |---|---|---|
 | External fallback | Wired into the graph, but the Azure build uses `NoExternalSearch` | Grounding with Bing via Foundry, or a curated manufacturer manual library |
-| Content safety | No input screening yet | Azure AI Content Safety *Prompt Shields* on the question (TODO in `troubleshoot.py`) |
-| History | Session ID created, but conversations aren't stored; the History page is a placeholder | Store sessions and answers (Phase 4) |
+| Rate limits | In-process token bucket per API replica | APIM `rate-limit-by-key` per tenant, shared across replicas |
+| History | Conversations are stored and reload from the `?session=` link; the History page doesn't list them yet | A list of the user's recent sessions |
+| Voice | Turn-based (record, then answer) | Realtime speech-to-speech, if it can keep the grounding checks |
+| Page images | Whole pages | Crop to Document Intelligence figure regions |
 | Legacy formats (`.doc`, `.xls`, `.ppt`, `.rtf`, `.msg`, `.eml`) | Accepted at upload, then **fail** in the worker with "requires conversion" | A LibreOffice conversion step (Phase 3). Until then, save as `.docx` / `.xlsx` / `.pdf` |
 | Confidence | Rule-based score | Calibrate against feedback outcomes |
-| Tracing | Logs only; Application Insights wired but off | Spans per graph node with token counts (see doc 11 §15) |
+| Tracing | A span per graph node (`crag.<node>`) with the tenant ID, sent to Application Insights when it's configured | Token counts per span |
 | Duplicate messages | `message_id` is set for duplicate detection, but Service Bus **Basic** ignores it | Harmless today, because ingestion is idempotent; it becomes active on Standard |
 | Tenant changes | Cached per API replica, so onboarding needs a restart | Cache expiry or an invalidation event |
 | Admin page | Shows tenant info only | Users, sites and CRAG settings (Phases 1 and 5) |
@@ -582,3 +657,7 @@ These are visible in the code today. They're design limits, not hidden bugs, but
 | Upload | Direct to Blob with write-only SAS, in batches | Valet key; the API never carries files |
 | Ingestion | Queue + idempotent worker, layout parsing, contextual chunks | Load leveling, safe retries, structure kept |
 | Feedback | Stored per tenant with outcome | Data to find knowledge gaps |
+| Conversation | Condense follow-ups from the last 6 turns; one Cosmos document per session with TTL | Standalone questions for search; retention for free |
+| Input modes | Voice through the API to AI Speech with a phrase list; photos into a structured observation | No secrets in the browser; domain terms recognised; the graph stays text-only |
+| Output modes | Real manual pages beside citations; a scripted voice of the verified answer; opt-in labelled illustrations | Ground truth first; nothing ungrounded is spoken |
+| Safety | Content Safety on questions and images, fail closed | Jailbreak control that can't silently disappear |

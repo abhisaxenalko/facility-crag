@@ -10,6 +10,7 @@ Admins load **thousands of files in every common format**: PDFs (including scans
 | ✅ | Heading- and table-aware chunker (tables never split mid-row, header repeated) |
 | ✅ | Idempotent pipeline (deterministic chunk IDs, delete-then-upsert) |
 | ✅ | Service Bus queue + worker with retry and dead-letter. In-process queue for local mode |
+| ✅ | PDF pages rendered to PNG (pypdfium2) at `t-{tenant}/pages/{docId}/{n}.png`, shown next to citations in answers |
 | 🔜 | Legacy Office and email conversion, GPT-4o vision captions for images, Defender malware scan gate, Event Grid trigger, SignalR status push, KEDA scaling rules |
 
 ---
@@ -31,7 +32,7 @@ flowchart LR
     end
     sb[["Service Bus<br/>queue: ingest"]]
     subgraph Worker["Ingestion worker (Container App, KEDA scaled)"]
-        p1["parse"] --> p2["chunk"] --> p3["embed"] --> p4["index"]
+        p1["parse"] --> pr["render pages<br/>(PDF only)"] --> p2["chunk"] --> p3["embed"] --> p4["index"]
     end
     idx[("AI Search")]
 
@@ -46,6 +47,7 @@ flowchart LR
     blob -->|read| p1
     p3 -.->|embeddings| aoai[["Azure OpenAI"]]
     p1 -.->|layout| di[["Document Intelligence"]]
+    pr -->|"pages/{docId}/{n}.png"| blob
     p4 --> idx
     p4 -->|ready / failed| cos
 ```
@@ -95,7 +97,7 @@ stateDiagram-v2
     ready --> [*]
 ```
 
-`ready` may carry a **warning** in `error` (for example "Little text found in image"), so admins can fix poor scans.
+`ready` may carry a **warning** in `error` (for example "Little text found in image" or "page images could not be rendered"), so admins can fix poor scans.
 
 ## 4. Parsing every file type
 
@@ -119,7 +121,22 @@ flowchart TD
 | Image | OCR text. A warning if almost no text is found. 🔜 Vision caption for diagrams with no text |
 | Scanned PDF | OCR by the layout model |
 
-In local mode `LocalParser` parses text formats only. Binary files are stored as a placeholder chunk with a warning, so the whole flow can still be exercised.
+In local mode `LocalParser` parses text formats and extracts PDF text per page (pypdfium2). Other binary files are stored as a placeholder chunk with a warning, so the whole flow can still be exercised.
+
+## 4a. Page images (PDF)
+
+After parsing, the worker renders every page of a PDF (up to `RENDER_MAX_PAGES`, default 300, at `RENDER_DPI`, default 110) to PNG and writes it to `t-{tenant}/pages/{docId}/{n}.png`. Nothing extra is stored on the chunk: a citation already has `documentId` and `page`, so the API derives the blob path and signs a 10-minute read URL when it returns the answer.
+
+| Choice | Why |
+|---|---|
+| Render at ingestion, not at answer time | One render per page, ever; answers only sign a URL |
+| pypdfium2 (Apache/BSD) | PyMuPDF is AGPL, which matters for a commercial SaaS |
+| Best effort | A rendering failure becomes a warning on the document, never a failed ingestion |
+| Whole pages | 🔜 Crop to Document Intelligence `figures` bounding regions for diagram-level images |
+
+The worker identity needs **Storage Blob Data Contributor** on the account to write these images (read access alone lets ingestion succeed but no pages appear).
+
+> On the Document Intelligence **F0** tier only the first 2 pages of a PDF are analysed, so later pages get images but no searchable text. Use S0 for real documents.
 
 ## 5. Chunking algorithm
 

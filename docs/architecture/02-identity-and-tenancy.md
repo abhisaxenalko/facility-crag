@@ -123,14 +123,16 @@ flowchart TD
 |---|:-:|:-:|:-:|:-:|
 | `GET /api/me` | ✔ | ✔ | ✔ | ✔ |
 | `POST /api/troubleshoot`, `/api/feedback` | ✔ | ✔ | ✔ | ✔ |
-| History of own sessions (🔜) | ✔ | ✔ | ✔ | ✔ |
+| `POST /api/chat/uploads`, `/api/speech/transcribe` | ✔ | ✔ | ✔ | ✔ |
+| Own conversations: `GET /api/conversations/{id}`, `/api/speech/synthesize` (owner only) | ✔ | ✔ | ✔ | ✔ |
+| History list of own sessions (🔜) | ✔ | ✔ | ✔ | ✔ |
 | Team history and analytics (🔜) | | ✔ | | ✔ |
 | `/api/knowledge/*` (upload, list) | | | ✔ | ✔ |
 | Tenant settings, sites (🔜) | | | | ✔ |
 
 ## 6. Where tenant isolation is enforced
 
-Defence in depth: each layer independently refuses cross-tenant access.
+Defence in depth: each layer independently refuses cross-tenant access. Conversations and chat photos add a second boundary inside the tenant: **the user**.
 
 ```mermaid
 flowchart LR
@@ -140,6 +142,8 @@ flowchart LR
     ctx --> f3["Blob Storage<br/>container t-{tenantId}<br/>SAS scoped to one blob"]
     ctx --> f4["Upsert guard<br/>chunk.tenant_id must equal target tenant"]
     ctx --> f5["Input checks<br/>siteIds must belong to tenant"]
+    ctx --> f6["Conversations<br/>(tenantId, sessionId) read,<br/>then userId must match"]
+    ctx --> f7["Chat photos<br/>path must start with<br/>chat/{userId}/{sessionId}/"]
 ```
 
 | Rule | Where |
@@ -149,7 +153,10 @@ flowchart LR
 | In-memory store partitions by tenant | `retrieval/memory.InMemoryKnowledgeStore` |
 | Document lookups are `(tenantId, documentId)`, so other tenants get 404 | `storage/documents.py`, `routers/knowledge.py` |
 | Upload sites validated against the tenant's sites | `routers/knowledge.create_upload_batch` |
-| Tests | `tests/test_crag.py::test_tenant_isolation_in_retrieval`, `tests/test_knowledge.py::test_rejects_unsupported_type_and_unknown_site` |
+| A conversation belonging to another user returns 404, like one that doesn't exist | `assistant.owned_conversation`, `routers/chat.py` |
+| A photo path outside `chat/{caller}/{session}/` is refused before it is read | `assistant.load_photos` |
+| Read aloud only voices stored answers of the caller's own conversation | `routers/speech.synthesize` |
+| Tests | `tests/test_crag.py::test_tenant_isolation_in_retrieval`, `tests/test_knowledge.py::test_rejects_unsupported_type_and_unknown_site`, `tests/test_multimodal.py::test_other_users_conversation_is_not_found`, `::test_cannot_reference_another_users_photo`, `::test_synthesize_only_speaks_stored_answers` |
 
 ## 7. Front-end sign-in (MSAL)
 
@@ -186,3 +193,6 @@ Tokens are cached in `sessionStorage` (cleared when the tab closes) and MSAL PII
 | Leaking another tenant's documents through search | Server-side filter, partitioned stores, isolation tests in CI |
 | Mock auth reaching production | SPA throws in production builds. The API accepts `mock-token` only when `APP_MODE=local` |
 | Long-lived upload links | SAS is single-blob, create/write only, 30 min, signed with a user-delegation key (no account key) |
+| Guessing another user's session ID | IDs are restricted to `[A-Za-z0-9-]{8,64}`, generated as UUIDs, and ownership is checked on every read, so a guessed ID returns 404 |
+| Reading another user's photo by its blob path | Path-prefix check on the caller's user ID and session; display links are read-only, single-blob, 10 minutes |
+| Using the speech endpoint to voice arbitrary text | Synthesis takes `{sessionId, turnIndex}`, not text |

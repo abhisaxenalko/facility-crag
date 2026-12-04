@@ -22,8 +22,10 @@ flowchart LR
     q --> hy["AI Search query<br/>search_text = query (BM25)<br/>vector_queries = kNN 50 on contentVector<br/>filter = security filter<br/>query_type = semantic"]
     hy --> rrf["Reciprocal Rank Fusion<br/>(BM25 + vector)"]
     rrf --> sem["Semantic reranker<br/>top 50 → reranker score"]
-    sem --> top["top_k (8) Passages<br/>id, title, content, page, sourceUri"]
+    sem --> top["top_k (8) Passages<br/>id, documentId, title, content, page, sourceUri"]
 ```
+
+**Where the query text comes from.** It is the *standalone* question from the `condense` node (a follow-up rewritten with the conversation history), plus the make, model and fault codes the `perceive` node read from any photo, or a rewritten query on the second pass. `documentId` and `page` are what the API uses to attach the rendered page image to a citation.
 
 **Why hybrid?** Maintenance text mixes exact tokens such as fault codes (`E5`, `U4`), part numbers and model numbers, which keyword search handles best, with paraphrased symptoms ("not blowing cold"), which vectors handle best. The semantic reranker then orders the fused candidates by meaning.
 
@@ -41,7 +43,7 @@ and (not assetTypes/any() or assetTypes/any(a: a eq 'hvac_split'))
 |---|---|
 | `tenantId eq …` | **Always present.** Hard isolation in a pooled index |
 | `not siteIds/any() or …` | Documents with no site tags apply to all sites. Tagged documents apply only to their sites |
-| `not assetTypes/any() or …` | Same rule for asset types |
+| `not assetTypes/any() or …` | Same rule for asset types. Only an asset type **the user chose** is used here. A type read from a photo goes into the query text instead, because a wrong guess in a filter would hide the right documents |
 
 ## 3. Pooled vs siloed tenants
 

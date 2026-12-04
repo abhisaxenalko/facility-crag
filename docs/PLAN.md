@@ -191,7 +191,7 @@ Blob (raw) → Event Grid → Service Bus queue → Container Apps Job workers (
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **0. Initiation** *(now)* | Plan, repo, FE scaffold, mock auth and mock streaming API, core Troubleshoot UI shell | `npm run dev` shows a working troubleshoot flow against mocks; build and tests pass |
+| **0. Initiation** | Plan, repo, FE scaffold, mock auth and mock streaming API, core Troubleshoot UI shell | `npm run dev` shows a working troubleshoot flow against mocks; build and tests pass |
 | **1. Identity and tenancy** | Entra multi-tenant app registration, MSAL login, app roles, `/api/me`, tenant onboarding flow | Two test tenants log in and see only their own profile |
 | **2. CRAG API MVP** | FastAPI and LangGraph CRAG graph, Azure OpenAI and AI Search, SSE, structured output, groundedness check | Answers with citations on a seed corpus; trace shows the correct path |
 | **3. Ingestion** | SAS upload API, Event Grid → Service Bus → Container Apps Job workers, Document Intelligence + vision for PDF/Office/images, table-aware Excel chunking, embeddings, push to AI Search, status tracking | 5,000 mixed files (PDF, XLSX, PPTX, JPG) ingest without manual retries; each is searchable within minutes, tenant-scoped |
@@ -200,11 +200,24 @@ Blob (raw) → Event Grid → Service Bus queue → Container Apps Job workers (
 | **6. Platform hardening** | Bicep IaC, APIM, Front Door/WAF, private endpoints, Key Vault, App Insights dashboards, load tests, a11y audit | Production readiness review passed |
 | **7. Field features** | PWA/offline cache of procedures, photo of nameplate → model detection (vision), CMMS integration (ServiceNow / Maximo / SAP PM) | Pilot with a real tenant |
 
+**Status (December 2026).**
+
+| Phase | Where it stands |
+|---|---|
+| 0–2 | ✅ Done and deployed (free-tier Azure, deploy on push to `main`) |
+| 3 | ✅ Mostly done: direct SAS upload, Service Bus worker, Document Intelligence, table-aware chunking, **PDF page images**. 🔜 Event Grid trigger, vision captions at ingestion, legacy format conversion |
+| 4 | ✅ Conversations stored in Cosmos (30-day TTL) with multi-turn memory and session reload; feedback captured. 🔜 History list page, analytics |
+| 5 | ✅ Content Safety (Prompt Shields, text and image moderation, fail closed). 🔜 Golden Q&A sets and Foundry evaluations in CI |
+| 6 | 🟡 Bicep for the multimodal resources, OpenTelemetry spans per graph node, per-user rate limits. 🔜 APIM, Front Door/WAF, private endpoints |
+| 7 | 🟡 Pulled forward: **photo → nameplate/fault-code reading**, **voice in and out**, page images beside citations, opt-in AI illustrations. 🔜 PWA/offline, CMMS |
+
+Details: [architecture/13](architecture/13-multimodal-and-conversation.md).
+
 ---
 
 ## 7. Azure resources (per environment: dev / test / prod)
 
-Entra ID app registrations (SPA + API), Static Web Apps *or* Storage + Front Door (SPA hosting), API Management, Container Apps (API + ingestion jobs), Azure OpenAI (e.g. `gpt-4.1` for generation, `gpt-4.1-mini` for grading/rewriting, `text-embedding-3-large`), Azure AI Search (Standard tier, semantic ranker), AI Document Intelligence, Cosmos DB (NoSQL), Blob Storage, Key Vault, AI Content Safety, Application Insights + Log Analytics, Container Registry.
+Entra ID app registrations (SPA + API), Static Web Apps *or* Storage + Front Door (SPA hosting), API Management, Container Apps (API + ingestion jobs), Azure OpenAI (e.g. `gpt-4.1` for generation and vision, `gpt-4.1-mini` for grading/rewriting/condensing, `text-embedding-3-large`, optional `gpt-image-1`), Azure AI Speech, Azure AI Search (Standard tier, semantic ranker), AI Document Intelligence, Cosmos DB (NoSQL), Blob Storage, Key Vault, AI Content Safety, Application Insights + Log Analytics, Container Registry.
 
 Model and deployment names stay configurable per environment and per tenant tier. Confirm regional model availability before provisioning.
 
@@ -212,7 +225,9 @@ Model and deployment names stay configurable per environment and per tenant tier
 
 ## 8. Key risks
 
-- **Unsafe procedures.** Electrical and refrigerant work is hazardous. Mitigations: mandatory safety block, a "requires certified technician" flag, refusing to invent steps when grounding is weak, and a human escalation path.
+- **Unsafe procedures.** Electrical and refrigerant work is hazardous. Mitigations: mandatory safety block, a "requires certified technician" flag, refusing to invent steps when grounding is weak, and a human escalation path. Spoken answers are read from the verified answer only, and generated images are opt-in, labelled and never produced for certified-only work.
+- **Misheard or misread inputs.** A wrong model number or fault code from speech or a photo leads to the wrong procedure. Mitigations: a phrase list for speech, the transcript shown for checking before sending, the photo observation and "Understood as …" shown with every answer, and photo-inferred asset types never used as search filters.
+- **Personal data in photos and audio.** Mitigations: EXIF/GPS stripped on upload, audio never stored, chat data deleted after 30 days.
 - **Cross-tenant leakage.** Mitigations: server-side filters only, automated isolation tests in CI, and the siloed option.
 - **Poor source quality** (scanned manuals). Mitigations: Document Intelligence layout model, OCR quality scoring and admin warnings.
 - **Cost.** Mitigations: a small model for grading and rewriting, caching, per-tenant quotas.
