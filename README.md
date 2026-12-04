@@ -116,7 +116,18 @@ The API tests cover the CRAG paths, tenant isolation, condense with history, per
 ## What's real vs. stubbed
 
 - **Real code paths:** every Azure adapter (OpenAI with vision, gpt-image-1, AI Speech REST, Content Safety REST, Search, Cosmos, Blob SAS, Document Intelligence), the full graph, and the UI.
-- **Verified locally with fakes.** The Speech and Content Safety adapters follow the documented REST contracts but have not yet been run against live resources in this repo. That is the first thing to do once `multimodal.bicep` is deployed.
+- **Verified on live Azure** (deployed app, signed-in user, December 2026). The multi-service Azure AI Services resource serves OpenAI, Speech and Content Safety from one endpoint, with Entra ID auth only.
+
+  | Flow | Result |
+  |---|---|
+  | Text question | Grounded answer with citations, about 13 s end to end on gpt-4.1-mini |
+  | Follow-up | Condensed into a standalone question; memory stored in Cosmos |
+  | Photo of a nameplate and fault display | Vision read the make, model and fault code (NC-SP24, E4) and drove retrieval |
+  | Voice in | Fast transcription with a phrase list, about 4 s; fault codes transcribed correctly |
+  | Voice out | Neural TTS (MP3), about 8–9 s for a full answer |
+  | Jailbreak | Blocked by Prompt Shields before retrieval and not stored |
+  | Session reload | Conversation restored, including the photo observation |
+- **Not exercised live:** gpt-image-1 illustrations (off by default; the model needs separate access approval) and PDF page images (this deployment's worker identity has read-only Blob access, so pages are not saved yet).
 - **Not built:** APIM, Front Door, private endpoints and the rest of the hardened network. The design is in [08](docs/architecture/08-infrastructure-and-operations.md).
 
 ## What I'd do next
