@@ -3,12 +3,15 @@
 It reads the tagged prompt sections built in crag/prompts.py, so the full CRAG graph runs
 end to end without Azure OpenAI. It is not meant to produce good answers."""
 
+import io
 import re
+from collections.abc import Sequence
 from html import unescape
 
 from pydantic import BaseModel
 
 from facility_api.crag.models import (
+    CondensedQuery,
     GeneratedAnswer,
     GeneratedStep,
     GradeResult,
@@ -18,10 +21,22 @@ from facility_api.crag.models import (
     Strip,
 )
 from facility_api.retrieval.memory import tokens
+from facility_api.schemas import ImageObservation
 
-from .base import M, ModelTier
+from .base import ImageInput, M, ModelTier
 
-_TAG = re.compile(r"<(question|passage|strip)([^>]*)>(.*?)</\1>", re.S)
+_TAG = re.compile(r"<(question|passage|strip|history_question)([^>]*)>(.*?)</\1>", re.S)
+
+# What the fake vision model "sees" in any photo: a split AC nameplate showing a coil-freeze fault.
+FAKE_OBSERVATION = ImageObservation(
+    equipment_type="hvac_split",
+    make="Northwind",
+    model="NC-SP24",
+    error_codes=["E4"],
+    visible_issues=["ice on the evaporator coil"],
+    nameplate_text="NORTHWIND NC-SP24 230V 1~ 50Hz R-32",
+    description="Indoor unit of a split air conditioner with frost on the evaporator coil.",
+)
 _ATTR = re.compile(r'(\w+)="([^"]*)"')
 _SENT = re.compile(r"(?<=[.!?])\s+")
 _SAFETY = re.compile(r"\b(isolate|lock|loto|ppe|discharge|certified|hazard|caution|danger)\b", re.I)
@@ -32,7 +47,15 @@ def _sections(text: str) -> list[tuple[str, dict[str, str], str]]:
 
 
 class FakeLLM:
-    async def structured(self, *, system: str, user: str, schema: type[M], tier: ModelTier = "chat") -> M:
+    async def structured(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[M],
+        tier: ModelTier = "chat",
+        images: Sequence[ImageInput] = (),
+    ) -> M:
         secs = _sections(user)
         question = next((body for tag, _, body in secs if tag == "question"), "")
         q = set(tokens(question))
@@ -78,6 +101,13 @@ class FakeLLM:
             )
         elif schema is GroundednessResult:
             result = GroundednessResult(grounded=True)
+        elif schema is CondensedQuery:
+            prior = [body for tag, _, body in secs if tag == "history_question"]
+            result = CondensedQuery(question=f"{question} (follow-up to: {prior[-1]})" if prior else question)
+        elif schema is ImageObservation:
+            if not images:
+                raise ValueError("ImageObservation requested without images")
+            result = FAKE_OBSERVATION
         else:
             raise NotImplementedError(f"FakeLLM has no rule for {schema.__name__}")
         return schema.model_validate(result.model_dump())
@@ -86,3 +116,18 @@ class FakeLLM:
 class FakeEmbedder:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         return [[float(len(t) % 7), float(len(t) % 11), 1.0] for t in texts]
+
+
+class FakeImageGenerator:
+    """Returns a labelled placeholder PNG so the illustration flow runs offline."""
+
+    async def generate(self, prompt: str) -> bytes:
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGB", (512, 512), (240, 244, 248))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((24, 24, 488, 488), outline=(90, 110, 140), width=4)
+        draw.text((48, 240), "Illustration placeholder (local mode)", fill=(40, 50, 70))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()

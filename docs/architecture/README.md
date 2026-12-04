@@ -18,6 +18,7 @@ This folder documents the system **one layer per file**. Each file explains how 
 | 10 | [Free-tier Azure setup](10-free-tier-azure.md) | Near-zero-cost variant: Azure AI and data services on free tiers, with the app either on your laptop (`az login`) or hosted on scale-to-zero Container Apps and a Free Static Web App |
 | 11 | [Deployment choices explained](11-deployment-choices.md) | The *why* behind each deployment step: the choice, the core concept, why it fits, and when to choose differently |
 | 12 | [**How the RAG app works: architecture, flow and choices**](12-rag-architecture-and-flow.md) | The whole application end to end: sign-in, the CRAG question flow node by node, upload and ingestion, feedback, data, security, and the reason behind each design choice |
+| 13 | [**Multimodal and conversational turns**](13-multimodal-and-conversation.md) | Voice in/out (Azure AI Speech), photo input (vision → structured observation), page images and AI illustrations, conversation memory, Content Safety, and why each is built that way |
 
 The product plan, phases and risks are in [../PLAN.md](../PLAN.md).
 

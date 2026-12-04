@@ -3,12 +3,16 @@ import { readSse } from './sse';
 import { mockApi } from './mock';
 import { putBlob } from './blobUpload';
 import type {
+  Attachment,
+  ChatUploadResponse,
+  Conversation,
   CreateUploadBatchRequest,
   FeedbackRequest,
   KnowledgeDocument,
   MeResponse,
   Paged,
   StreamEvent,
+  TranscriptionResponse,
   TroubleshootRequest,
   UploadTarget,
 } from './types';
@@ -33,6 +37,15 @@ export interface Api {
   /** Tells the API the blob is complete so ingestion (parse → chunk → embed → index) starts. */
   completeUpload(documentId: string): Promise<void>;
   listDocuments(params: { search?: string; continuationToken?: string }): Promise<Paged<KnowledgeDocument>>;
+
+  // ---------- multimodal chat ----------
+  /** Uploads photos straight to Blob Storage (write-only SAS) and returns their attachment paths. */
+  uploadChatPhotos(files: File[], sessionId?: string): Promise<{ sessionId: string; attachments: Attachment[] }>;
+  /** Speech to text. The transcript is shown for the user to confirm before it is sent. */
+  transcribe(audio: Blob): Promise<TranscriptionResponse>;
+  /** Spoken version of an answer the server generated. null = no server voice (mock mode). */
+  synthesize(sessionId: string, turnIndex: number): Promise<Blob | null>;
+  getConversation(sessionId: string): Promise<Conversation>;
 }
 
 type TokenProvider = () => Promise<string>;
@@ -40,10 +53,11 @@ type TokenProvider = () => Promise<string>;
 function createHttpApi(getToken: TokenProvider): Api {
   async function request(path: string, init: RequestInit = {}): Promise<Response> {
     const token = await getToken();
+    const isForm = init.body instanceof FormData; // the browser sets the multipart boundary
     const res = await fetch(`${env.apiBaseUrl}${path}`, {
       ...init,
       headers: {
-        'Content-Type': 'application/json',
+        ...(isForm ? {} : { 'Content-Type': 'application/json' }),
         Authorization: `Bearer ${token}`,
         'x-correlation-id': crypto.randomUUID(),
         ...init.headers,
@@ -84,6 +98,32 @@ function createHttpApi(getToken: TokenProvider): Api {
       if (search) q.set('search', search);
       if (continuationToken) q.set('continuationToken', continuationToken);
       return (await request(`/knowledge/documents?${q}`)).json();
+    },
+    async uploadChatPhotos(files, sessionId) {
+      const body = {
+        sessionId,
+        files: files.map((f) => ({ fileName: f.name, contentType: f.type, sizeBytes: f.size })),
+      };
+      const res: ChatUploadResponse = await (await request('/chat/uploads', { method: 'POST', body: JSON.stringify(body) })).json();
+      const pairs = res.targets.map((t, i) => ({ target: t, file: files[i]! }));
+      await Promise.all(pairs.map(({ target, file }) => putBlob(target.uploadUrl, file, () => {})));
+      return {
+        sessionId: res.sessionId,
+        attachments: pairs.map(({ target, file }) => ({ blobPath: target.blobPath, contentType: file.type as Attachment['contentType'] })),
+      };
+    },
+    async transcribe(audio) {
+      const form = new FormData();
+      const ext = audio.type.includes('ogg') ? 'ogg' : audio.type.includes('mp4') ? 'mp4' : 'webm';
+      form.append('audio', audio, `recording.${ext}`);
+      return (await request('/speech/transcribe', { method: 'POST', body: form })).json();
+    },
+    async synthesize(sessionId, turnIndex) {
+      const res = await request('/speech/synthesize', { method: 'POST', body: JSON.stringify({ sessionId, turnIndex }) });
+      return res.blob();
+    },
+    async getConversation(sessionId) {
+      return (await request(`/conversations/${encodeURIComponent(sessionId)}`)).json();
     },
   };
 }

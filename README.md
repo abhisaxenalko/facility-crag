@@ -1,32 +1,137 @@
-# FacilityAssist: Corrective RAG for Facility Management
+# FacilityAssist: a multimodal, conversational RAG assistant for facility technicians
 
-A multi-tenant enterprise app that gives facility technicians grounded, step-by-step fixes for issues such as AC failures, built on Azure OpenAI and Azure AI Search with Corrective RAG.
+**Problem.** A technician stands in front of an air conditioner that isn't cooling. Their hands are dirty, the fault code is on a small display, and the right procedure is somewhere in a 120-page OEM manual or a site SOP. A generic chatbot will make up a plausible procedure, which is dangerous around 230 V and pressurised refrigerant.
 
-- Plan: [docs/PLAN.md](docs/PLAN.md)
-- Architecture, one doc per layer with diagrams: [docs/architecture](docs/architecture/README.md)
-- Deploying to Azure, step by step for someone new to Azure: [docs/architecture/09-deploy-to-azure.md](docs/architecture/09-deploy-to-azure.md), or nearly free on your laptop with Azure free tiers: [10-free-tier-azure.md](docs/architecture/10-free-tier-azure.md)
-- Why each deployment choice was made, and the concept behind it: [11-deployment-choices.md](docs/architecture/11-deployment-choices.md)
-- How the whole RAG app works end to end, with the architecture and workflow choices: [12-rag-architecture-and-flow.md](docs/architecture/12-rag-architecture-and-flow.md)
-- Front end: [apps/web](apps/web) (React, TypeScript, Vite, Fluent UI, MSAL)
-- API and ingestion workers: `apps/api` (Phase 2, Python: FastAPI + LangGraph)
+**What this is.** A knowledge (RAG) assistant that answers **only from the customer's own documents**. It can be used by **typing, speaking or taking a photo**. It answers with **text, a spoken summary and images** (the actual manual page behind each step, plus an optional labelled illustration). It remembers the conversation, so "what if that doesn't fix it?" works. It runs on **Azure**, is multi-tenant, and is built the way an enterprise would need to run it.
 
-## Quick start (front end, mock mode, no Azure needed)
+> Assignment option: **Knowledge / RAG assistant**.
 
-```powershell
-cd apps/web
-npm install
-copy .env.example .env.local
-npm run dev
+## What it does
+
+| In | Out |
+|---|---|
+| **Text**: "AC in room 4B is running but not cooling" | **Text**: safety warnings first, tools, numbered steps with citations, how to verify the fix, when to escalate, confidence |
+| **Voice**: tap the mic and speak. Azure AI Speech transcribes it, boosted with the tenant's model numbers and fault codes. The user checks the transcript before sending | **Voice**: the verified answer read aloud with a neural voice. Automatic when the question was spoken |
+| **Photo**: unit, nameplate or error display. Vision extracts the make, model, fault codes and visible issues, and these drive retrieval | **Images**: the rendered manual page next to each citation, and an AI illustration when the tenant opts in (always labelled, never for certified-only work) |
+| **Follow-ups**: "what if that doesn't fix it?" | The follow-up is rewritten with context. The UI shows "Understood as …" so a wrong rewrite is visible |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U(["Technician<br/>text · voice · photo"]) --> SPA["React SPA<br/>Fluent UI · MSAL"]
+    SPA -- "bearer token, SSE" --> API["FastAPI + LangGraph<br/>Container Apps, Managed Identity"]
+    SPA -- "write-only SAS (photos)" --> BLOB[("Blob Storage<br/>per-tenant container")]
+    API --> SPEECH[["Azure AI Speech<br/>STT + neural TTS"]]
+    API --> CS[["Azure AI Content Safety<br/>Prompt Shields · text · image"]]
+    API --> AOAI[["Azure OpenAI<br/>gpt-4.1 (vision) · 4.1-mini · embeddings · gpt-image-1"]]
+    API --> SEARCH[["Azure AI Search<br/>hybrid + semantic, tenant filter"]]
+    API --> COSMOS[("Cosmos DB<br/>tenants · conversations · feedback")]
+    API --> BLOB
+    WORKER["Ingestion worker"] --> DI[["Document Intelligence"]]
+    WORKER --> SEARCH
+    WORKER -- "rendered PDF pages" --> BLOB
+    API -. "spans, no content" .-> AI[["App Insights"]]
 ```
 
-Mock mode (`VITE_AUTH_MODE=mock`, `VITE_API_MODE=mock`) fakes sign-in and streams simulated CRAG responses, so you can build the UI before Azure is provisioned.
+One turn goes through a LangGraph state machine:
 
-## Quick start (API, local mode, no Azure needed)
+```
+[perceive]† → condense → retrieve → grade ─┬─ correct ─────────────→ refine → generate → verify → [illustrate]‡
+                                           ├─ ambiguous → external* → refine
+                                           └─ incorrect → rewrite → retrieve (once) → external* | "insufficient, escalate"
+† photos attached   * tenant enables external fallback   ‡ tenant opts in, grounded, not certified-only work
+```
+
+The design doc for this layer, with sequence diagrams, is [docs/architecture/13-multimodal-and-conversation.md](docs/architecture/13-multimodal-and-conversation.md). The rest of the system has one doc per layer in [docs/architecture](docs/architecture/README.md).
+
+## Key decisions and trade-offs
+
+1. **Corrective RAG, not plain RAG.** Every retrieved passage is graded. Weak retrieval triggers a query rewrite, then an optional external fallback, then an honest "insufficient, escalate". A final groundedness check drops any step the sources don't support. *Trade-off:* about 2–3 extra small-model calls per turn (latency and cost), in exchange for not inventing procedures. The grader runs on gpt-4.1-mini.
+
+2. **Voice is turn-based, through the API, on Azure AI Speech.** Audio goes to the API, which calls Speech with its managed identity. *Why:* no key or token in the browser, one place for auth, limits and audit, and Speech can sit behind a private endpoint. Azure AI Speech beats gpt-4o-transcribe here because of **phrase lists**: "NC-SP24" and "E4" are exactly the words generic STT gets wrong. *Trade-off:* a few hundred ms more latency, and no barge-in. Realtime speech-to-speech (gpt-realtime) would skip the retrieve → grade → verify chain that makes answers safe, so it's listed under "next" rather than built.
+
+3. **The transcript is confirmed, not auto-sent.** Model numbers and fault codes are high-stakes tokens; one extra tap is cheap.
+
+4. **Only verified answers are spoken.** Text-to-speech takes `{sessionId, turnIndex}`, not free text. The script is built deterministically from the verified answer (safety first, at most 8 steps). The TTS endpoint can't voice arbitrary content, and nothing ungrounded is read out.
+
+5. **A photo becomes a structured observation, not just context.** A `perceive` node returns `{equipment, make, model, errorCodes, visibleIssues}`. That fills in missing asset fields and enriches the search query, and the UI shows "From your photo: …" so the user can catch a misread. After that the graph is text-only and testable offline. *Deliberate limit:* retrieval filters only on an asset type the user **chose**, never one the model **inferred**, because a wrong inference would silently hide the right manual.
+
+6. **Grounded image output first; generated images second and fenced.** The most useful image for a technician is the real manual page, so PDFs are rendered once at ingestion and each citation carries a 10-minute read-SAS URL to its page. gpt-image-1 illustrations are opt-in per tenant, never produced for certified-only (refrigerant, high-voltage) work, moderated, and always labelled "AI-generated, illustrative only".
+
+7. **Memory is small and owned.** One Cosmos document per session (partition `/tenantId`, 30-day TTL), holding question and answer-summary pairs. There is no LangGraph checkpointer, because graph state is not needed between turns. A `condense` step rewrites follow-ups using the cheaper model, and only when there is history.
+
+8. **Ports and adapters everywhere.** Every Azure dependency (LLM, search, speech, safety, blob, Cosmos, image generation) sits behind a Protocol with an Azure version and a fake. `APP_MODE=local` runs the entire product, including photos, voice, memory and page images, with no Azure account, and it is what the 42 API tests run against.
+
+## How enterprise concerns are handled
+
+| Concern | How |
+|---|---|
+| **Identity** | Entra ID multi-tenant sign-in. The API validates the JWT and resolves the tenant from `tid`. App roles drive RBAC. **No API keys anywhere**: Managed Identity plus `Cognitive Services User` and data-plane roles, and `disableLocalAuth` on AI resources |
+| **Tenant isolation** | Search: a mandatory `tenantId` filter (or a siloed index per tenant). Blob: a container per tenant. Cosmos: partitioned by tenant. Isolation tests run in CI |
+| **User isolation** | A conversation belongs to its user. Someone else's session returns 404, not 403, so ids can't be probed. A photo can only be referenced under `chat/{yourUserId}/{session}/`, which stops IDOR (tested) |
+| **Safety** | Content Safety Prompt Shields and harm checks on every message (typed or spoken), image moderation on uploads and generated images, plus the Azure OpenAI content filter. Fails **closed** if unavailable (configurable). Prompts wrap all untrusted text in tags as data |
+| **Privacy** | Audio is never stored. Photos are re-encoded, which strips EXIF/GPS. Chat media and conversations expire after 30 days (blob lifecycle rules and Cosmos TTL). Telemetry carries tenant id, sizes and verdict categories, never prompt, transcript or image content |
+| **Abuse and cost** | Size caps (5 MB photos, 10 MB / 60 s audio, 3 photos, 4,000 characters). Per-user token bucket. Vision limited to two calls per turn with images downscaled. Production: APIM `rate-limit-by-key` and `quota-by-key` per tenant plan |
+| **Uploads** | The browser writes straight to Blob with a single-blob, write-only, 10-minute SAS. Bytes never pass through the API |
+| **Observability** | OpenTelemetry span per graph node, tagged with the tenant. Correlation id on every request and shown in error messages |
+| **Networking (target)** | Front Door + WAF, then APIM, then Container Apps in a VNet. Private endpoints for OpenAI, Search, Speech, Content Safety, Cosmos and Storage (see [08](docs/architecture/08-infrastructure-and-operations.md)) |
+| **IaC** | New resources are in [`infra/bicep/multimodal.bicep`](infra/bicep/multimodal.bicep). The base deployment is scripted step by step in [09](docs/architecture/09-deploy-to-azure.md) |
+| **Licensing** | PDF rendering uses pypdfium2 (Apache/BSD), not PyMuPDF (AGPL) |
+
+## Run it locally (no Azure needed)
 
 ```powershell
 cd apps/api
 uv sync
-uv run facility-api
+$env:APP_MODE="local"; uv run facility-api
 ```
 
-Then set `VITE_API_MODE=http` in `apps/web/.env.local` and restart `npm run dev`. The web app now talks to the real Python API, which runs the full CRAG pipeline with a fake LLM and in-memory stores. See [apps/api/README.md](apps/api/README.md).
+```powershell
+cd apps/web
+npm install
+$env:VITE_AUTH_MODE="mock"; $env:VITE_API_MODE="http"; npm run dev
+```
+
+Open http://localhost:5173. In local mode the LLM, vision, speech and safety services are deterministic fakes, so you can follow the whole flow offline. The fake vision model always "sees" a Northwind NC-SP24 showing E4, and the fake voice plays a chime instead of speech.
+
+To see page images, upload `samples/knowledge-base/northwind-nc-sp-split-ac-service-guide.pdf` on the Knowledge base page, then ask *"Northwind NC-SP indoor unit showing E4, fan not spinning"*. You can regenerate the PDF with `uv run python scripts/make_sample_pdf.py ../../samples/knowledge-base/northwind-nc-sp-split-ac-service-guide.md`.
+
+For **UI-only** work, set `VITE_API_MODE=mock`: the browser simulates everything, including photo, voice (browser speech engine) and illustrations.
+
+**On Azure:** deploy the base resources ([09](docs/architecture/09-deploy-to-azure.md), or the low-cost variant in [10](docs/architecture/10-free-tier-azure.md)), then `infra/bicep/multimodal.bicep`. Set the endpoints from `apps/api/.env.example` and `APP_MODE=azure`.
+
+## Tests
+
+```powershell
+cd apps/api; uv run pytest; uv run ruff check; uv run mypy src
+```
+
+```powershell
+cd apps/web; npm test; npm run build
+```
+
+The API tests cover the CRAG paths, tenant isolation, condense with history, perceive filling the asset model, a vision failure falling back to text, conversation ownership, photo IDOR and non-image rejection, EXIF stripping, the jailbreak block (which must not be stored), rate limiting, speech routes, the spoken-script rules, the illustration gate, and PDF page rendering and signing.
+
+## What's real vs. stubbed
+
+- **Real code paths:** every Azure adapter (OpenAI with vision, gpt-image-1, AI Speech REST, Content Safety REST, Search, Cosmos, Blob SAS, Document Intelligence), the full graph, and the UI.
+- **Verified locally with fakes.** The Speech and Content Safety adapters follow the documented REST contracts but have not yet been run against live resources in this repo. That is the first thing to do once `multimodal.bicep` is deployed.
+- **Not built:** APIM, Front Door, private endpoints and the rest of the hardened network. The design is in [08](docs/architecture/08-infrastructure-and-operations.md).
+
+## What I'd do next
+
+1. **Evaluation before features.** A golden set per tenant (question → expected steps and citations) scored with Azure AI Foundry evaluators for groundedness and retrieval quality. Word error rate on domain vocabulary (model numbers, fault codes) for STT, with and without phrase lists. Run it in CI on prompt or model changes.
+2. **Figure-level images.** Crop Document Intelligence `figures` (wiring diagrams, exploded views) instead of whole pages, and index figure captions so "show me the drain pan" retrieves the figure.
+3. **Realtime voice for hands-busy work.** gpt-realtime over WebRTC with the CRAG graph exposed as a tool, so the model can only answer by calling it and speech stays grounded. Barge-in to say "next step".
+4. **Platform hardening.** APIM per-tenant quotas, Front Door WAF, private endpoints, and Content Safety *document* shields on retrieved passages (indirect prompt injection through uploaded manuals).
+5. **Field features.** PWA with offline cached procedures, multilingual answers (Speech and the model already support Hindi and other languages), and a "create work order" handoff to the CMMS (ServiceNow or Maximo).
+6. **Token streaming** for the summary, so the first words arrive sooner. Today the structured answer arrives whole after verification, which was deliberate: unverified steps are never shown.
+
+## Repository map
+
+- `apps/api`: FastAPI + LangGraph API and ingestion worker ([README](apps/api/README.md))
+- `apps/web`: React + Fluent UI + MSAL single-page app
+- `docs/architecture`: one document per layer; [13](docs/architecture/13-multimodal-and-conversation.md) is the multimodal and conversation layer
+- `infra`: search index schema, tenant onboarding, Bicep for the multimodal resources
+- `samples/knowledge-base`: fictional manuals and test questions

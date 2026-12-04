@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Path, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from facility_api.auth.entra import AuthError
@@ -60,3 +60,18 @@ def require_roles(*roles: AppRole) -> Callable[[RequestContext], Awaitable[Reque
 
 
 KnowledgeAdminCtx = Annotated[RequestContext, Depends(require_roles("KnowledgeAdmin", "TenantAdmin"))]
+
+SessionIdPath = Annotated[str, Path(pattern=r"^[A-Za-z0-9-]{8,64}$")]
+
+
+async def rate_limited(ctx: Ctx, container: ContainerDep) -> RequestContext:
+    if not container.limiter.allow(f"{ctx.tenant.id}:{ctx.principal.user_id}"):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many requests, please wait a moment",
+            headers={"Retry-After": "10"},
+        )
+    return ctx
+
+
+RateLimitedCtx = Annotated[RequestContext, Depends(rate_limited)]

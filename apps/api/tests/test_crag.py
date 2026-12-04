@@ -66,10 +66,10 @@ async def test_no_external_fallback_returns_insufficient_not_a_guess(
 
 async def test_ungrounded_steps_are_dropped(settings: Settings, store: InMemoryKnowledgeStore) -> None:
     class StrictVerifier(FakeLLM):
-        async def structured(self, *, system, user, schema, tier="chat"):  # type: ignore[no-untyped-def]
+        async def structured(self, *, system, user, schema, tier="chat", images=()):  # type: ignore[no-untyped-def]
             if schema is GroundednessResult:
                 return GroundednessResult(grounded=False, unsupported_steps=[1])
-            return await super().structured(system=system, user=user, schema=schema, tier=tier)
+            return await super().structured(system=system, user=user, schema=schema, tier=tier, images=images)
 
     p = CragPipeline(settings, StrictVerifier(), store, FakeExternalSearch())
     baseline, _ = await _run(

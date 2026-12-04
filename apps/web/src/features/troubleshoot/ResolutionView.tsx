@@ -1,8 +1,15 @@
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import {
+  Badge,
   Body1,
+  Button,
   Card,
   Checkbox,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
   Link,
   MessageBar,
   MessageBarBody,
@@ -13,7 +20,8 @@ import {
   makeStyles,
   tokens,
 } from '@fluentui/react-components';
-import type { Citation, ResolutionAnswer } from '@/api/types';
+import { CameraRegular, DismissRegular, ImageSparkleRegular } from '@fluentui/react-icons';
+import type { Citation, GeneratedImage, ImageObservation, ResolutionAnswer } from '@/api/types';
 import { CragPathBadge } from './CragProgress';
 
 const useStyles = makeStyles({
@@ -26,6 +34,22 @@ const useStyles = makeStyles({
   citations: { display: 'grid', gap: tokens.spacingVerticalS, gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' },
   muted: { color: tokens.colorNeutralForeground3 },
   ul: { margin: 0, paddingLeft: tokens.spacingHorizontalXL },
+  header: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: tokens.spacingHorizontalS },
+  thumb: {
+    display: 'block',
+    width: '100%',
+    maxHeight: '160px',
+    objectFit: 'cover',
+    objectPosition: 'top',
+    borderRadius: tokens.borderRadiusMedium,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    cursor: 'zoom-in',
+    backgroundColor: tokens.colorNeutralBackground1,
+    padding: 0,
+  },
+  thumbImg: { width: '100%', display: 'block', borderRadius: tokens.borderRadiusMedium },
+  full: { width: '100%', maxHeight: '75vh', objectFit: 'contain' },
+  illustration: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS, maxWidth: '360px' },
 });
 
 function CitationRef({ citation, index }: { citation: Citation; index: number }) {
@@ -37,7 +61,56 @@ function CitationRef({ citation, index }: { citation: Citation; index: number })
   );
 }
 
-export function ResolutionView({ answer }: { answer: ResolutionAnswer }) {
+function ObservationCard({ obs }: { obs: ImageObservation }) {
+  const s = useStyles();
+  const model = [obs.make, obs.model].filter(Boolean).join(' ');
+  return (
+    <MessageBar intent="info" layout="multiline" icon={<CameraRegular />}>
+      <MessageBarBody>
+        <MessageBarTitle>From your photo</MessageBarTitle>
+        {obs.description}
+        <ul className={s.ul}>
+          {model && <li>Nameplate: {model}</li>}
+          {obs.errorCodes.length > 0 && <li>Displayed codes: {obs.errorCodes.join(', ')}</li>}
+          {obs.visibleIssues.map((v) => <li key={v}>{v}</li>)}
+        </ul>
+      </MessageBarBody>
+    </MessageBar>
+  );
+}
+
+function ImagePreview({ src, alt, title }: { src: string; alt: string; title: string }) {
+  const s = useStyles();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className={s.thumb} onClick={() => setOpen(true)} aria-label={`Enlarge ${title}`}>
+        <img src={src} alt={alt} className={s.thumbImg} loading="lazy" />
+      </button>
+      <Dialog open={open} onOpenChange={(_, d) => setOpen(d.open)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle action={<Button appearance="subtle" aria-label="Close" icon={<DismissRegular />} onClick={() => setOpen(false)} />}>
+              {title}
+            </DialogTitle>
+            <DialogContent>
+              <img src={src} alt={alt} className={s.full} />
+            </DialogContent>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
+  );
+}
+
+export interface ResolutionViewProps {
+  answer: ResolutionAnswer;
+  illustration?: GeneratedImage;
+  /** Read-aloud control, rendered next to the path badge. */
+  speakControl?: ReactNode;
+}
+
+export function ResolutionView({ answer, illustration, speakControl }: ResolutionViewProps) {
   const s = useStyles();
   const [done, setDone] = useState<Set<number>>(new Set());
   const citeIndex = new Map(answer.citations.map((c, i) => [c.id, i] as const));
@@ -52,7 +125,14 @@ export function ResolutionView({ answer }: { answer: ResolutionAnswer }) {
 
   return (
     <div className={s.root}>
-      <CragPathBadge path={answer.cragPath} confidence={answer.confidence} />
+      <div className={s.header}>
+        <CragPathBadge path={answer.cragPath} confidence={answer.confidence} />
+        {speakControl}
+      </div>
+      {answer.standaloneQuestion && (
+        <Text size={200} className={s.muted}>Understood as: {answer.standaloneQuestion}</Text>
+      )}
+      {answer.observation && <ObservationCard obs={answer.observation} />}
       <Body1>{answer.summary}</Body1>
 
       {answer.safetyWarnings.length > 0 && (
@@ -110,6 +190,15 @@ export function ResolutionView({ answer }: { answer: ResolutionAnswer }) {
         <ul className={s.ul}>{answer.escalateIf.map((v) => <li key={v}>{v}</li>)}</ul>
       </section>
 
+      {illustration && (
+        <section className={s.illustration}>
+          <Subtitle2 as="h3">Illustration</Subtitle2>
+          <Badge appearance="outline" color="warning" icon={<ImageSparkleRegular />}>AI-generated, illustrative only</Badge>
+          <ImagePreview src={illustration.url} alt="AI-generated illustration of the equipment" title="AI-generated illustration" />
+          <Text size={200} className={s.muted}>{illustration.caption}</Text>
+        </section>
+      )}
+
       <section>
         <Subtitle2 as="h3">Sources</Subtitle2>
         <div className={s.citations}>
@@ -118,6 +207,13 @@ export function ResolutionView({ answer }: { answer: ResolutionAnswer }) {
               <Text weight="semibold">[{i + 1}] {c.title}{c.page ? `, p.${c.page}` : ''}</Text>
               <Text size={200} className={s.muted}>{c.source === 'external' ? 'External source' : 'Your knowledge base'}</Text>
               <Text size={200}>“{c.snippet}”</Text>
+              {c.pageImageUrl && (
+                <ImagePreview
+                  src={c.pageImageUrl}
+                  alt={`Page ${c.page} of ${c.title}`}
+                  title={`${c.title}${c.page ? `, page ${c.page}` : ''}`}
+                />
+              )}
             </Card>
           ))}
         </div>

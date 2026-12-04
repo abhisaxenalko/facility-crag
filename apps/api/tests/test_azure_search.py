@@ -9,7 +9,10 @@ def _settings(*, semantic: bool = True) -> Settings:
 
 
 def test_semantic_ranker_on_by_default() -> None:
-    assert ranking_options(_settings()) == {"query_type": "semantic", "semantic_configuration_name": "default"}
+    assert ranking_options(_settings()) == {
+        "query_type": "semantic",
+        "semantic_configuration_name": "default",
+    }
 
 
 def test_semantic_ranker_can_be_disabled_for_free_tier() -> None:

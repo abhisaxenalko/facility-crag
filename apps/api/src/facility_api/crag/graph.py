@@ -1,27 +1,35 @@
 """Corrective RAG (CRAG) pipeline as a LangGraph state machine.
 
-retrieve → grade ─┬─ correct ───────────────────────────────→ refine → generate → verify
+[perceive]† → condense → retrieve → grade ─┬─ correct ───────────────────────────────→ refine → generate → verify
                   ├─ ambiguous ─→ external_search* ─────────→ refine
                   └─ incorrect ─→ rewrite → retrieve (once)
                                  └ exhausted → external_search* → refine | insufficient
-(* only when the tenant enables external fallback)
+(* only when the tenant enables external fallback; † only when the user attached photos)
+
+perceive turns photos into a structured ImageObservation (equipment, nameplate, fault codes) that
+fills in missing asset fields and enriches the search query. condense rewrites a follow-up into a
+self-contained question using the conversation history. After that the pipeline is text-only.
 """
 
 import asyncio
+import functools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal, TypedDict, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
+from opentelemetry import trace
 
 from facility_api.config import Settings
-from facility_api.llm.base import LLM
+from facility_api.llm.base import LLM, ImageInput
 from facility_api.retrieval.base import ExternalSearch, KnowledgeStore, Passage, SearchScope
 from facility_api.schemas import (
+    AssetType,
     Citation,
     CragPath,
     CragStage,
+    ImageObservation,
     ResolutionAnswer,
     ResolutionStep,
     Tenant,
@@ -29,9 +37,18 @@ from facility_api.schemas import (
 )
 
 from . import prompts
-from .models import GeneratedAnswer, GradeResult, GroundednessResult, RefineResult, RewriteResult, Strip
+from .models import (
+    CondensedQuery,
+    GeneratedAnswer,
+    GradeResult,
+    GroundednessResult,
+    RefineResult,
+    RewriteResult,
+    Strip,
+)
 
 log = logging.getLogger(__name__)
+tracer = trace.get_tracer("facility_api.crag")
 
 Verdict = Literal["correct", "ambiguous", "incorrect"]
 Emit = Callable[[CragStage, str | None], Awaitable[None]]
@@ -40,7 +57,13 @@ Emit = Callable[[CragStage, str | None], Awaitable[None]]
 class CragState(TypedDict, total=False):
     tenant: Tenant
     request: TroubleshootRequest
-    query: str
+    history: list[tuple[str, str]]  # (question, answer summary), oldest first
+    images: list[ImageInput]
+    observation: ImageObservation | None
+    question: str  # standalone question (after condense)
+    asset_type: AssetType | None
+    asset_model: str | None
+    query: str  # search query (question + observation terms, or a rewrite)
     passages: list[Passage]
     relevant: list[Passage]
     partial: list[Passage]
@@ -57,6 +80,27 @@ def _emit(config: RunnableConfig) -> Emit:
     return cast(Emit, (config.get("configurable") or {})["emit"])
 
 
+NodeFn = Callable[[CragState, RunnableConfig], Awaitable[CragState]]
+
+
+def _traced(name: str, fn: NodeFn) -> NodeFn:
+    """One OpenTelemetry span per graph node, tagged with the tenant. No prompt text is recorded."""
+
+    @functools.wraps(fn)
+    async def node(state: CragState, config: RunnableConfig) -> CragState:
+        with tracer.start_as_current_span(f"crag.{name}") as span:
+            span.set_attribute("tenant.id", state["tenant"].id)
+            return await fn(state, config)
+
+    return node
+
+
+def _issue(state: CragState) -> str:
+    return prompts.issue_block(state["question"], state.get("asset_type"), state.get("asset_model")) + (
+        "\n" + prompts.observation_block(state.get("observation")) if state.get("observation") else ""
+    )
+
+
 class CragPipeline:
     GRADE_CONCURRENCY = 8
 
@@ -67,10 +111,24 @@ class CragPipeline:
         self._external = external
         self._graph = self._build()
 
-    async def run(self, tenant: Tenant, request: TroubleshootRequest, emit: Emit) -> ResolutionAnswer:
+    async def run(
+        self,
+        tenant: Tenant,
+        request: TroubleshootRequest,
+        emit: Emit,
+        *,
+        history: Sequence[tuple[str, str]] = (),
+        images: Sequence[ImageInput] = (),
+    ) -> ResolutionAnswer:
         state: CragState = {
             "tenant": tenant,
             "request": request,
+            "history": list(history)[-self._s.history_turns :],
+            "images": list(images),
+            "observation": None,
+            "question": request.question,
+            "asset_type": request.asset_type,
+            "asset_model": request.asset_model,
             "query": request.question,
             "rewrites": 0,
             "external": [],
@@ -83,16 +141,26 @@ class CragPipeline:
     # ------------------------------------------------------------------ graph
     def _build(self) -> Any:
         g = StateGraph(CragState)
-        g.add_node("retrieve", self.retrieve)
-        g.add_node("grade", self.grade)
-        g.add_node("rewrite", self.rewrite)
-        g.add_node("external_search", self.external_search)
-        g.add_node("refine", self.refine)
-        g.add_node("generate", self.generate)
-        g.add_node("verify", self.verify)
-        g.add_node("insufficient", self.insufficient)
+        nodes: dict[str, NodeFn] = {
+            "perceive": self.perceive,
+            "condense": self.condense,
+            "retrieve": self.retrieve,
+            "grade": self.grade,
+            "rewrite": self.rewrite,
+            "external_search": self.external_search,
+            "refine": self.refine,
+            "generate": self.generate,
+            "verify": self.verify,
+            "insufficient": self.insufficient,
+        }
+        for name, fn in nodes.items():
+            g.add_node(name, cast(Any, _traced(name, fn)))
 
-        g.add_edge(START, "retrieve")
+        g.add_conditional_edges(
+            START, lambda s: "perceive" if s.get("images") else "condense", ["perceive", "condense"]
+        )
+        g.add_edge("perceive", "condense")
+        g.add_edge("condense", "retrieve")
         g.add_edge("retrieve", "grade")
         g.add_conditional_edges(
             "grade", self.route_after_grade, ["refine", "rewrite", "external_search", "insufficient"]
@@ -122,6 +190,54 @@ class CragPipeline:
                 return "external_search" if external_ok else "insufficient"
 
     # ------------------------------------------------------------------ nodes
+    async def perceive(self, state: CragState, config: RunnableConfig) -> CragState:
+        emit = _emit(config)
+        n = len(state["images"])
+        await emit("perceiving", f"Reading {n} photo{'s' if n > 1 else ''}")
+        try:
+            obs = await self._llm.structured(
+                system=prompts.PERCEIVE_SYSTEM,
+                user=prompts.issue_block(
+                    state["question"], state.get("asset_type"), state.get("asset_model")
+                ),
+                schema=ImageObservation,
+                images=state["images"],
+            )
+        except Exception:  # a failed photo read must not fail the answer; carry on text-only
+            log.exception("Image perception failed")
+            return {"observation": None}
+        model = " ".join(x for x in (obs.make, obs.model) if x) or None
+        seen = [x for x in (model, ", ".join(obs.error_codes) or None) if x]
+        await emit("perceiving", f"Detected {' · '.join(seen)}" if seen else "Photo read")
+        return {
+            "observation": obs,
+            # The user's explicit choices win over what the model saw.
+            "asset_type": state.get("asset_type") or obs.equipment_type,
+            "asset_model": state.get("asset_model") or model,
+        }
+
+    async def condense(self, state: CragState, config: RunnableConfig) -> CragState:
+        question = state["question"]
+        if state.get("history"):
+            await _emit(config)("condensing", "Using the earlier conversation")
+            try:
+                res = await self._llm.structured(
+                    system=prompts.CONDENSE_SYSTEM,
+                    user=prompts.history_block(state["history"])
+                    + "\n"
+                    + prompts.issue_block(question, None, None),
+                    schema=CondensedQuery,
+                    tier="grader",
+                )
+                question = res.question.strip() or question
+            except Exception:
+                log.exception("Condense failed; using the message as-is")
+        query = question
+        if obs := state.get("observation"):
+            terms = [obs.make, obs.model, *obs.error_codes, *obs.visible_issues]
+            query = " ".join([question, *(t for t in terms if t)])
+        return {"question": question, "query": query}
+
     async def retrieve(self, state: CragState, config: RunnableConfig) -> CragState:
         again = state.get("rewrites", 0) > 0
         await _emit(config)(
@@ -132,6 +248,7 @@ class CragPipeline:
         passages = await self._store.search(
             state["tenant"],
             state["query"],
+            # Only the user's explicit asset type filters; a type inferred from a photo could be wrong.
             SearchScope(site_id=req.site_id, asset_type=req.asset_type),
             self._s.retrieve_top_k,
         )
@@ -140,8 +257,7 @@ class CragPipeline:
     async def grade(self, state: CragState, config: RunnableConfig) -> CragState:
         emit = _emit(config)
         await emit("grading", None)
-        req = state["request"]
-        issue = prompts.issue_block(req.question, req.asset_type, req.asset_model)
+        issue = _issue(state)
         sem = asyncio.Semaphore(self.GRADE_CONCURRENCY)
 
         async def grade_one(p: Passage) -> GradeResult:
@@ -174,14 +290,10 @@ class CragPipeline:
 
     async def rewrite(self, state: CragState, config: RunnableConfig) -> CragState:
         await _emit(config)("rewriting", "Rewriting the query with equipment terms")
-        req = state["request"]
         res = await self._llm.structured(
-            system=prompts.REWRITE_SYSTEM,
-            user=prompts.issue_block(req.question, req.asset_type, req.asset_model),
-            schema=RewriteResult,
-            tier="grader",
+            system=prompts.REWRITE_SYSTEM, user=_issue(state), schema=RewriteResult, tier="grader"
         )
-        return {"query": res.query or req.question, "rewrites": state.get("rewrites", 0) + 1}
+        return {"query": res.query or state["query"], "rewrites": state.get("rewrites", 0) + 1}
 
     async def external_search(self, state: CragState, config: RunnableConfig) -> CragState:
         await _emit(config)("external_search", "Supplementing from external sources")
@@ -200,25 +312,21 @@ class CragPipeline:
         if not sources:
             return {"sources": {}, "strips": []}
 
-        req = state["request"]
-        user = (
-            prompts.issue_block(req.question, req.asset_type, req.asset_model)
-            + "\n"
-            + "\n".join(prompts.passage_block(cid, p) for cid, p in sources.items())
-        )
+        user = _issue(state) + "\n" + "\n".join(prompts.passage_block(cid, p) for cid, p in sources.items())
         res = await self._llm.structured(system=prompts.REFINE_SYSTEM, user=user, schema=RefineResult)
         strips = [s for s in res.strips if s.citation_id in sources and s.text.strip()]
         return {"sources": sources, "strips": strips}
 
     async def generate(self, state: CragState, config: RunnableConfig) -> CragState:
         await _emit(config)("generating", "Writing resolution steps")
-        req = state["request"]
         notice = state["tenant"].safety_notice
-        user = prompts.issue_block(req.question, req.asset_type, req.asset_model)
+        user = _issue(state)
         if notice:
             user += f"\n<tenant_safety_policy>{notice}</tenant_safety_policy>"
         user += "\n" + prompts.strips_block(state["strips"])
-        draft = await self._llm.structured(system=prompts.GENERATE_SYSTEM, user=user, schema=GeneratedAnswer)
+        draft = await self._llm.structured(
+            system=prompts.GENERATE_SYSTEM, user=user, schema=GeneratedAnswer, images=state.get("images", [])
+        )
         return {"draft": draft}
 
     async def verify(self, state: CragState, config: RunnableConfig) -> CragState:
@@ -265,6 +373,7 @@ class CragPipeline:
                 citations=citations,
                 crag_path=path,
                 confidence=round(max(0.05, min(1.0, confidence)), 2),
+                **_context(state),
             )
         }
 
@@ -287,10 +396,27 @@ class CragPipeline:
                 citations=[],
                 crag_path="insufficient",
                 confidence=0.1,
+                **_context(state),
             )
         }
 
 
+def _context(state: CragState) -> dict[str, Any]:
+    q = state["question"]
+    return {
+        "standalone_question": q if q != state["request"].question else None,
+        "observation": state.get("observation"),
+    }
+
+
 def _citation(cid: str, p: Passage) -> Citation:
     snippet = p.content if len(p.content) <= 240 else p.content[:237].rsplit(" ", 1)[0] + "..."
-    return Citation(id=cid, title=p.title, source=p.source, page=p.page, url=p.url, snippet=snippet)
+    return Citation(
+        id=cid,
+        title=p.title,
+        source=p.source,
+        page=p.page,
+        url=p.url,
+        snippet=snippet,
+        document_id=p.document_id if p.source == "tenant_kb" else None,
+    )

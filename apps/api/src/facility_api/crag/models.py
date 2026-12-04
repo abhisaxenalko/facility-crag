@@ -46,3 +46,7 @@ class GroundednessResult(BaseModel):
     unsupported_steps: list[int] = Field(
         default_factory=list, description="1-based step numbers not supported by sources"
     )
+
+
+class CondensedQuery(BaseModel):
+    question: str = Field(description="The follow-up rewritten as a self-contained question")

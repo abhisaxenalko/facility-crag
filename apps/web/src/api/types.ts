@@ -11,6 +11,9 @@ export interface TenantProfile {
   plan: 'standard' | 'premium';
   externalFallbackEnabled: boolean;
   safetyNotice?: string;
+  imageGenerationEnabled?: boolean;
+  speechLocale?: string;
+  speechVoice?: string;
 }
 
 export interface MeResponse {
@@ -20,23 +23,48 @@ export interface MeResponse {
 
 export type AssetType = 'hvac_split' | 'hvac_vrf' | 'chiller' | 'ahu' | 'boiler' | 'electrical' | 'plumbing' | 'lift' | 'other';
 
+export type InputMode = 'text' | 'voice';
+export type ImageMediaType = 'image/jpeg' | 'image/png' | 'image/webp';
+
+/** A photo uploaded with a chat upload URL; the API checks the path belongs to the caller. */
+export interface Attachment {
+  blobPath: string;
+  contentType: ImageMediaType;
+}
+
 export interface TroubleshootRequest {
   sessionId?: string;
   question: string;
   siteId?: string;
   assetType?: AssetType;
   assetModel?: string;
+  attachments?: Attachment[];
+  inputMode?: InputMode;
+}
+
+/** What the vision model saw in the user's photo. */
+export interface ImageObservation {
+  equipmentType?: AssetType | null;
+  make?: string | null;
+  model?: string | null;
+  errorCodes: string[];
+  visibleIssues: string[];
+  nameplateText?: string | null;
+  description: string;
 }
 
 /** Stages of the Corrective RAG pipeline, streamed so technicians see progress. */
 export type CragStage =
+  | 'perceiving'
+  | 'condensing'
   | 'retrieving'
   | 'grading'
   | 'refining'
   | 'rewriting'
   | 'external_search'
   | 'generating'
-  | 'verifying';
+  | 'verifying'
+  | 'illustrating';
 
 /** Which corrective branch produced the answer. */
 export type CragPath = 'internal' | 'internal_plus_external' | 'insufficient';
@@ -48,6 +76,16 @@ export interface Citation {
   page?: number;
   url?: string;
   snippet: string;
+  documentId?: string | null;
+  /** Short-lived read URL for the rendered source page (PDF sources only). */
+  pageImageUrl?: string | null;
+}
+
+/** An AI-generated illustration. Always shown with its "illustrative only" caption. */
+export interface GeneratedImage {
+  url: string;
+  caption: string;
+  generated: boolean;
 }
 
 export interface ResolutionStep {
@@ -68,14 +106,46 @@ export interface ResolutionAnswer {
   citations: Citation[];
   cragPath: CragPath;
   confidence: number; // 0..1
+  /** The follow-up rewritten with conversation context, when it differs from what was asked. */
+  standaloneQuestion?: string | null;
+  observation?: ImageObservation | null;
 }
 
 export type StreamEvent =
   | { type: 'session'; sessionId: string }
   | { type: 'stage'; stage: CragStage; detail?: string }
   | { type: 'token'; text: string }
-  | { type: 'final'; answer: ResolutionAnswer }
-  | { type: 'error'; message: string };
+  | { type: 'final'; answer: ResolutionAnswer; turnIndex: number }
+  | { type: 'image'; image: GeneratedImage }
+  | { type: 'error'; message: string; code?: 'content_blocked' };
+
+export interface ConversationTurn {
+  index: number;
+  question: string;
+  inputMode: InputMode;
+  attachments: Attachment[];
+  answer: ResolutionAnswer;
+  illustration?: GeneratedImage | null;
+  at: string;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  turns: ConversationTurn[];
+}
+
+export interface ChatUploadResponse {
+  sessionId: string;
+  targets: { blobPath: string; uploadUrl: string }[];
+}
+
+export interface TranscriptionResponse {
+  text: string;
+  locale: string;
+}
 
 export type FeedbackOutcome = 'fixed' | 'not_fixed' | 'escalated';
 

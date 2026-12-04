@@ -21,6 +21,9 @@ dependencies = [
   "azure-servicebus>=7.13",
   "azure-monitor-opentelemetry>=1.6",
   "aiohttp>=3.10",
+  "python-multipart>=0.0.18",
+  "pypdfium2>=4.30",
+  "pillow>=11",
 ]
 
 [project.scripts]
@@ -28,7 +31,7 @@ facility-api = "facility_api.main:run"
 facility-worker = "facility_api.ingestion.worker:run"
 
 [dependency-groups]
-dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13"]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13", "fpdf2>=2.8"]
 
 [build-system]
 requires = ["hatchling"]

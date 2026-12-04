@@ -1,7 +1,66 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "web", "runtimeExecutable": "npm", "runtimeArgs": ["--prefix", "apps/web", "run", "dev"], "port": 5173 },
-    { "name": "api", "runtimeExecutable": "uv", "runtimeArgs": ["run", "--directory", "apps/api", "facility-api"], "port": 8000 }
+    {
+      "name": "web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "apps/web",
+        "run",
+        "dev"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "api",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "--directory",
+        "apps/api",
+        "facility-api"
+      ],
+      "port": 8000
+    },
+    {
+      "name": "api-local",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "--no-sync",
+        "--directory",
+        "apps/api",
+        "uvicorn",
+        "facility_api.main:create_app",
+        "--factory",
+        "--port",
+        "8001"
+      ],
+      "env": {
+        "APP_MODE": "local"
+      },
+      "port": 8001
+    },
+    {
+      "name": "web-local",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "apps/web",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5174",
+        "--strictPort"
+      ],
+      "env": {
+        "VITE_AUTH_MODE": "mock",
+        "VITE_API_MODE": "http",
+        "API_PROXY_TARGET": "http://localhost:8001"
+      },
+      "port": 5174
+    }
   ]
 }

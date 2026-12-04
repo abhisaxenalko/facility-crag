@@ -11,9 +11,13 @@ from facility_api.config import Settings
 from facility_api.crag.graph import CragPipeline
 from facility_api.ingestion.pipeline import IngestionPipeline
 from facility_api.ingestion.queue import IngestQueue, InProcessIngestQueue
-from facility_api.llm.base import LLM, Embedder
+from facility_api.llm.base import LLM, Embedder, ImageGenerator
+from facility_api.ratelimit import RateLimiter
 from facility_api.retrieval.base import ExternalSearch, KnowledgeStore
+from facility_api.safety.content_safety import ContentSafety
+from facility_api.speech.base import SpeechService
 from facility_api.storage.blobs import BlobGateway
+from facility_api.storage.conversations import ConversationRepository
 from facility_api.storage.documents import DocumentRepository
 from facility_api.storage.feedback import FeedbackRepository
 from facility_api.tenancy.repository import TenantRepository
@@ -38,6 +42,11 @@ class Container:
     crag: CragPipeline
     ingestion: IngestionPipeline
     queue: IngestQueue
+    conversations: ConversationRepository
+    safety: ContentSafety
+    speech: SpeechService
+    images: ImageGenerator
+    limiter: RateLimiter
 
     async def ingest_document(self, tenant_id: str, document_id: str) -> None:
         tenant = await self.tenants.get(tenant_id)
@@ -48,15 +57,22 @@ class Container:
         await self.ingestion.ingest(tenant, doc)
 
 
+def _pipeline(settings: Settings, **kw: Any) -> IngestionPipeline:
+    return IngestionPipeline(**kw, render_dpi=settings.render_dpi, render_max_pages=settings.render_max_pages)
+
+
 def build_container(settings: Settings) -> Container:
     return _build_local(settings) if settings.is_local else _build_azure(settings)
 
 
 def _build_local(settings: Settings) -> Container:
     from facility_api.ingestion.parsers import LocalParser
-    from facility_api.llm.fake import FakeEmbedder, FakeLLM
+    from facility_api.llm.fake import FakeEmbedder, FakeImageGenerator, FakeLLM
     from facility_api.retrieval.memory import FakeExternalSearch, InMemoryKnowledgeStore
+    from facility_api.safety.content_safety import FakeContentSafety
+    from facility_api.speech.fake import FakeSpeechService
     from facility_api.storage.blobs import LocalBlobGateway
+    from facility_api.storage.conversations import InMemoryConversationRepository
     from facility_api.storage.documents import InMemoryDocumentRepository
     from facility_api.storage.feedback import InMemoryFeedbackRepository
     from facility_api.tenancy.repository import InMemoryTenantRepository
@@ -67,7 +83,9 @@ def _build_local(settings: Settings) -> Container:
     llm, embedder = FakeLLM(), FakeEmbedder()
     documents = InMemoryDocumentRepository()
     blobs = LocalBlobGateway(Path(tempfile.gettempdir()) / "facility-api-blobs")
-    ingestion = IngestionPipeline(blobs, LocalParser(), embedder, store, documents)
+    ingestion = _pipeline(
+        settings, blobs=blobs, parser=LocalParser(), embedder=embedder, store=store, documents=documents
+    )
     c = Container(
         settings=settings,
         credential=None,
@@ -83,6 +101,11 @@ def _build_local(settings: Settings) -> Container:
         crag=CragPipeline(settings, llm, store, FakeExternalSearch()),
         ingestion=ingestion,
         queue=InProcessIngestQueue(lambda t, d: c.ingest_document(t, d)),
+        conversations=InMemoryConversationRepository(),
+        safety=FakeContentSafety(),
+        speech=FakeSpeechService(),
+        images=FakeImageGenerator(),
+        limiter=RateLimiter(settings.rate_limit_per_minute),
     )
     return c
 
@@ -93,10 +116,13 @@ def _build_azure(settings: Settings) -> Container:
 
     from facility_api.ingestion.parsers import DocumentIntelligenceParser
     from facility_api.ingestion.queue import ServiceBusIngestQueue
-    from facility_api.llm.azure_openai import AzureOpenAIEmbedder, AzureOpenAILLM
+    from facility_api.llm.azure_openai import AzureOpenAIEmbedder, AzureOpenAIImageGenerator, AzureOpenAILLM
     from facility_api.retrieval.azure_search import AzureSearchKnowledgeStore
     from facility_api.retrieval.memory import NoExternalSearch
+    from facility_api.safety.content_safety import AzureContentSafety
+    from facility_api.speech.azure_speech import AzureSpeechService
     from facility_api.storage.blobs import AzureBlobGateway
+    from facility_api.storage.conversations import CosmosConversationRepository
     from facility_api.storage.documents import CosmosDocumentRepository
     from facility_api.storage.feedback import CosmosFeedbackRepository
     from facility_api.tenancy.repository import CosmosTenantRepository
@@ -122,8 +148,18 @@ def _build_azure(settings: Settings) -> Container:
         feedback=CosmosFeedbackRepository(db.get_container_client("feedback")),
         blobs=blobs,
         crag=CragPipeline(settings, llm, store, external),
-        ingestion=IngestionPipeline(
-            blobs, DocumentIntelligenceParser(settings.docintel_endpoint, cred), embedder, store, documents
+        ingestion=_pipeline(
+            settings,
+            blobs=blobs,
+            parser=DocumentIntelligenceParser(settings.docintel_endpoint, cred),
+            embedder=embedder,
+            store=store,
+            documents=documents,
         ),
         queue=ServiceBusIngestQueue(settings.servicebus_fqdn, settings.servicebus_ingest_queue, cred),
+        conversations=CosmosConversationRepository(db.get_container_client("conversations")),
+        safety=AzureContentSafety(settings, cred),
+        speech=AzureSpeechService(settings, cred),
+        images=AzureOpenAIImageGenerator(settings, cred),
+        limiter=RateLimiter(settings.rate_limit_per_minute),
     )

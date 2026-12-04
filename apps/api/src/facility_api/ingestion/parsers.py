@@ -78,12 +78,19 @@ def parse_text(file_name: str, data: bytes) -> ParsedDocument:
 
 
 class LocalParser:
-    """Dev-mode parser: text formats only. Binary formats need Document Intelligence."""
+    """Dev-mode parser: text formats, plus the text layer of PDFs (no OCR). Other binary
+    formats need Document Intelligence."""
 
     async def parse(self, file_name: str, data: bytes) -> ParsedDocument:
         ext = ext_of(file_name)
         if ext in TEXT_EXTS:
             return parse_text(file_name, data)
+        if ext == "pdf":
+            from facility_api.imaging.images import pdf_page_texts
+
+            pages = [ParsedPage(n, text) for n, text in pdf_page_texts(data, 1000) if text.strip()]
+            if pages:
+                return ParsedDocument(pages=pages, kind="document")
         if ext in SUPPORTED_EXTS:
             return ParsedDocument(
                 pages=[

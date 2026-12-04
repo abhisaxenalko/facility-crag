@@ -2,7 +2,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from facility_api.ingestion.parsers import SUPPORTED_EXTS, ext_of
 from facility_api.schemas import CreateUploadBatchRequest, KnowledgeDocument, Paged, UploadTarget
@@ -92,3 +92,19 @@ async def dev_put_blob(container: str, path: str, request: Request, c: Container
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid path")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(await request.body())
+
+
+@dev_router.get("/blobs/{container}/{path:path}")
+async def dev_get_blob(container: str, path: str, c: ContainerDep) -> Response:
+    """Local mode stand-in for a read-SAS URL (page images, illustrations, chat photos)."""
+    import mimetypes
+
+    from facility_api.storage.blobs import LocalBlobGateway
+
+    blobs = c.blobs
+    assert isinstance(blobs, LocalBlobGateway)
+    target = (blobs.root / container / path).resolve()
+    if not target.is_relative_to(blobs.root.resolve()) or not target.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    media = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return Response(target.read_bytes(), media_type=media)

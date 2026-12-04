@@ -4,6 +4,8 @@ import type { CragPath, CragStage } from '@/api/types';
 import type { StageEntry } from './useTroubleshoot';
 
 const labels: Record<CragStage, string> = {
+  perceiving: 'Reading your photo',
+  condensing: 'Using the conversation so far',
   retrieving: 'Searching knowledge base',
   grading: 'Checking relevance',
   refining: 'Refining knowledge',
@@ -11,6 +13,7 @@ const labels: Record<CragStage, string> = {
   external_search: 'Searching external sources',
   generating: 'Writing steps',
   verifying: 'Verifying grounding',
+  illustrating: 'Drawing an illustration',
 };
 
 const useStyles = makeStyles({

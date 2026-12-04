@@ -11,7 +11,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // Real API (Phase 2). Ignored when VITE_API_MODE=mock.
-      '/api': { target: 'http://localhost:8000', changeOrigin: true },
+      '/api': { target: process.env.API_PROXY_TARGET ?? 'http://localhost:8000', changeOrigin: true },
     },
   },
   test: {

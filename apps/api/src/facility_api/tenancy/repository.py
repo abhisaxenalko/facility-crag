@@ -58,6 +58,10 @@ def default_dev_tenants() -> list[Tenant]:
             plan="premium",
             external_fallback_enabled=True,
             safety_notice="Follow Contoso EHS-01 lockout/tagout policy for all electrical work.",
+            image_generation_enabled=True,
+            speech_locale="en-IN",
+            speech_voice="en-IN-NeerjaNeural",
+            speech_phrases=["Northwind", "NC-SP24", "E4", "E6", "FTKF50"],
             entra_tenant_ids=["00000000-0000-0000-0000-00000000c0de"],
             sites=[
                 Site(id="hq", name="HQ Tower, Mumbai"),

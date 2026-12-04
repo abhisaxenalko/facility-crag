@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from facility_api.config import Settings, get_settings
 from facility_api.deps import build_container
-from facility_api.routers import feedback, knowledge, me, troubleshoot
+from facility_api.routers import chat, feedback, knowledge, me, speech, troubleshoot
 
 log = logging.getLogger("facility_api")
 
@@ -29,7 +29,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="FacilityAssist API",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
         docs_url="/api/docs" if settings.is_local else None,
         openapi_url="/api/openapi.json" if settings.is_local else None,
@@ -50,7 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["x-correlation-id"] = request.state.correlation_id
         return response
 
-    for r in (me.router, troubleshoot.router, feedback.router, knowledge.router):
+    for r in (me.router, troubleshoot.router, chat.router, speech.router, feedback.router, knowledge.router):
         app.include_router(r, prefix="/api")
     if settings.is_local:
         app.include_router(knowledge.dev_router, prefix="/api")
