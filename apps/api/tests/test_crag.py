@@ -45,6 +45,25 @@ async def test_correct_path_uses_internal_docs(settings: Settings, store: InMemo
     assert stages[-1] == "verifying"
 
 
+async def test_trace_collects_intermediate_state_without_changing_the_answer(
+    settings: Settings, store: InMemoryKnowledgeStore
+) -> None:
+    p = CragPipeline(settings, FakeLLM(), store, FakeExternalSearch())
+    question = "AC running but not cooling, evaporator coil iced, check filter"
+
+    async def emit(stage: CragStage, detail: str | None) -> None:
+        return None
+
+    trace: dict[str, object] = {}
+    traced = await p.run(CONTOSO_T, TroubleshootRequest(question=question), emit, trace=trace)
+    plain, _ = await _run(p, CONTOSO_T, question)
+    assert traced == plain
+    retrievals, grades, final = trace["retrievals"], trace["grades"], trace["final"]
+    assert isinstance(retrievals, list) and isinstance(grades, list) and isinstance(final, dict)
+    assert len(retrievals) == len(grades) == 1 + final["rewrites"]
+    assert final["strips"] and set(final["sources"]) >= {s.citation_id for s in final["strips"]}
+
+
 async def test_irrelevant_query_rewrites_then_falls_back_externally(
     settings: Settings, store: InMemoryKnowledgeStore
 ) -> None:

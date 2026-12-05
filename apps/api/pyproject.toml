@@ -32,6 +32,10 @@ facility-worker = "facility_api.ingestion.worker:run"
 
 [dependency-groups]
 dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13", "fpdf2>=2.8"]
+eval = [
+    "azure-ai-evaluation>=1.18.12",
+    "ragas==0.4.4",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -57,3 +61,8 @@ ignore = ["S101", "E501"]  # formatter handles code; long prompt strings are fin
 strict = true
 plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
+
+[tool.uv]
+# ragas depends on scikit-network (used only by its test-set generator, which the eval harness doesn't use).
+# It ships no wheels for Python 3.14 yet, so skip it there; CI and Docker use 3.12 and still get it.
+override-dependencies = ["scikit-network>=0.33; python_version < '3.14'"]

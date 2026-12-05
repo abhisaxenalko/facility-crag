@@ -1,0 +1,13 @@
+{
+  "_comment": "Set before the first real run, not tuned to it. Gates apply to the 'overall' column of the summary; --fail-under enforces them (a value after it overrides pass_rate). ragas_faithfulness is the CI gate for grounding; foundry_groundedness is reported as a cross-check only.",
+  "row_pass": {
+    "key_fact_recall": 0.6
+  },
+  "gates": {
+    "pass_rate": 0.8,
+    "abstention_acc": 1.0,
+    "citation_valid": 1.0,
+    "ragas_faithfulness": 0.8,
+    "hit@k": 0.9
+  }
+}

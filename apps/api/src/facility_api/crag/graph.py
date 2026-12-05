@@ -80,6 +80,13 @@ def _emit(config: RunnableConfig) -> Emit:
     return cast(Emit, (config.get("configurable") or {})["emit"])
 
 
+def _record(config: RunnableConfig, key: str, value: Any) -> None:
+    """Appends to the optional trace collector (evaluation only). A no-op for API requests."""
+    trace = (config.get("configurable") or {}).get("trace")
+    if trace is not None:
+        trace.setdefault(key, []).append(value)
+
+
 NodeFn = Callable[[CragState, RunnableConfig], Awaitable[CragState]]
 
 
@@ -119,7 +126,9 @@ class CragPipeline:
         *,
         history: Sequence[tuple[str, str]] = (),
         images: Sequence[ImageInput] = (),
+        trace: dict[str, Any] | None = None,
     ) -> ResolutionAnswer:
+        """`trace`, if given, collects intermediate state (retrievals, grades, strips) for evaluation."""
         state: CragState = {
             "tenant": tenant,
             "request": request,
@@ -134,8 +143,12 @@ class CragPipeline:
             "external": [],
         }
         final = await self._graph.ainvoke(
-            state, config={"configurable": {"emit": emit}, "recursion_limit": 25}
+            state, config={"configurable": {"emit": emit, "trace": trace}, "recursion_limit": 25}
         )
+        if trace is not None:
+            trace["final"] = {
+                k: final.get(k) for k in ("question", "query", "rewrites", "verdict", "strips", "sources")
+            }
         return cast(ResolutionAnswer, final["answer"])
 
     # ------------------------------------------------------------------ graph
@@ -252,6 +265,7 @@ class CragPipeline:
             SearchScope(site_id=req.site_id, asset_type=req.asset_type),
             self._s.retrieve_top_k,
         )
+        _record(config, "retrievals", {"query": state["query"], "passages": passages})
         return {"passages": passages}
 
     async def grade(self, state: CragState, config: RunnableConfig) -> CragState:
@@ -277,6 +291,9 @@ class CragPipeline:
         grades = await asyncio.gather(*(grade_one(p) for p in passages))
         relevant = [p for p, g in zip(passages, grades, strict=True) if g.relevance == "relevant"]
         partial = [p for p, g in zip(passages, grades, strict=True) if g.relevance == "partial"]
+        _record(
+            config, "grades", [(p.id, g.relevance, g.reason) for p, g in zip(passages, grades, strict=True)]
+        )
 
         verdict: Verdict
         if len(relevant) >= self._s.min_relevant_docs:

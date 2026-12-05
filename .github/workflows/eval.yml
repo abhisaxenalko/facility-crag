@@ -1,0 +1,91 @@
+# Runs the CRAG evaluation harness (apps/api/eval) against the real Azure resources and fails the job
+# if a gate in apps/api/eval/thresholds.json is missed. See apps/api/eval/README.md, "CI", for the
+# roles the GitHub identity (id-fa-github) needs; they are not granted by this workflow.
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      fail_under:
+        description: "Override the pass_rate gate (blank = use thresholds.json)"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "apps/api/src/facility_api/crag/**"
+      - "apps/api/src/facility_api/config.py"
+      - "apps/api/src/facility_api/llm/**"
+      - "apps/api/eval/**"
+      - ".github/workflows/eval.yml"
+
+concurrency:
+  group: eval
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write # OIDC sign-in to Azure, no stored password
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash # -eo pipefail, so `| tee` doesn't hide a failing gate
+        working-directory: apps/api
+    env:
+      APP_MODE: azure
+      # Endpoints are not secrets; repository variables override these defaults.
+      AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT || 'https://rag-facilityassist.openai.azure.com/' }}
+      AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ vars.AZURE_OPENAI_CHAT_DEPLOYMENT || 'gpt-4.1-mini' }}
+      AZURE_OPENAI_GRADER_DEPLOYMENT: ${{ vars.AZURE_OPENAI_GRADER_DEPLOYMENT || 'gpt-4.1-mini' }}
+      AZURE_OPENAI_EMBEDDING_DEPLOYMENT: ${{ vars.AZURE_OPENAI_EMBEDDING_DEPLOYMENT || 'text-embedding-3-large' }}
+      AZURE_SEARCH_ENDPOINT: ${{ vars.AZURE_SEARCH_ENDPOINT || 'https://srch-fa-rag-assist.search.windows.net' }}
+      AZURE_SEARCH_INDEX: fm-knowledge
+      AZURE_SEARCH_SEMANTIC_RANKER: "false" # Free tier
+      COSMOS_ENDPOINT: ${{ vars.COSMOS_ENDPOINT || 'https://cosmos-fa-rag-assist.documents.azure.com:443/' }}
+      COSMOS_DATABASE: facility
+      # Only needed so the composition root can construct its blob client; the eval never touches storage.
+      STORAGE_ACCOUNT_URL: ${{ vars.STORAGE_ACCOUNT_URL || 'https://stfaragassist.blob.core.windows.net' }}
+      EVAL_TENANT: mytenant
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - run: uv sync --frozen --group eval
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run the pipeline once per golden question
+        run: uv run python eval/run_pipeline.py --tenant "$EVAL_TENANT"
+
+      - name: Score and gate
+        env:
+          FAIL_UNDER: ${{ inputs.fail_under }}
+        run: uv run python eval/evaluate.py --fail-under $FAIL_UNDER | tee eval-summary.txt
+
+      - name: Summary table on the run page
+        if: always()
+        run: |
+          if [ -f eval-summary.txt ]; then
+            { echo '```'; cat eval-summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep outputs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-${{ github.sha }}
+          path: |
+            apps/api/eval/outputs.jsonl
+            apps/api/eval/results/
+          if-no-files-found: ignore

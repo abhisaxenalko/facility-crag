@@ -113,6 +113,27 @@ cd apps/web; npm test; npm run build
 
 The API tests cover the CRAG paths, tenant isolation, condense with history, perceive filling the asset model, a vision failure falling back to text, conversation ownership, photo IDOR and non-image rejection, EXIF stripping, the jailbreak block (which must not be stored), rate limiting, speech routes, the spoken-script rules, the illustration gate, and PDF page rendering and signing.
 
+## Evaluation
+
+`apps/api/eval/` scores the real pipeline on Azure against a 15-question golden set built from the sample documents. It covers single-document, multi-document, badly worded and out-of-scope questions. Everything is scored in one `azure-ai-evaluation` `evaluate()` run:
+
+- Foundry Groundedness, Relevance and Retrieval
+- RAGAS Faithfulness, ResponseRelevancy, Context Precision and Context Recall, wrapped as custom evaluators
+- plain-code CRAG checks: abstention, citation validity, the certified-technician flag, key-fact recall and hit@k
+
+The judge is gpt-4.1-mini, reached through Entra ID.
+
+```powershell
+cd apps/api; uv sync --group eval; uv run python eval/run_pipeline.py; uv run python eval/evaluate.py
+```
+
+First real run (15 questions, December 2026): **0.80 pass rate** (12 of 15), RAGAS Faithfulness 0.84, key-fact recall 0.87, citation validity 1.00, hit@8 1.00, abstention 14 of 15, 12 s mean latency, and about $0.35 per run. The three failures are real:
+- q14, a model outside the guide, was answered instead of refused (an `ambiguous` verdict built on a single *partial* passage).
+- q07 lost the P1 / 1-hour rule in the refine step.
+- q08 never retrieved the escalation-contacts section.
+
+The metrics, the cost and the calibration caveats are in the [eval README](apps/api/eval/README.md). `.github/workflows/eval.yml` runs the harness with `--fail-under` on changes to the pipeline, its prompts or the LLM layer.
+
 ## What's real vs. stubbed
 
 - **Real code paths:** every Azure adapter (OpenAI with vision, gpt-image-1, AI Speech REST, Content Safety REST, Search, Cosmos, Blob SAS, Document Intelligence), the full graph, and the UI.
@@ -134,7 +155,7 @@ The API tests cover the CRAG paths, tenant isolation, condense with history, per
 
 ## What I'd do next
 
-1. **Evaluation before features.** A golden set per tenant (question → expected steps and citations) scored with Azure AI Foundry evaluators for groundedness and retrieval quality. Word error rate on domain vocabulary (model numbers, fault codes) for STT, with and without phrase lists. Run it in CI on prompt or model changes.
+1. **Grow the evaluation.** The CRAG harness exists (see [Evaluation](#evaluation)). Next: a golden set per tenant, a judge from a different model family, and word error rate on domain vocabulary (model numbers, fault codes) for STT, with and without phrase lists.
 2. **Figure-level images.** Crop Document Intelligence `figures` (wiring diagrams, exploded views) instead of whole pages, and index figure captions so "show me the drain pan" retrieves the figure.
 3. **Realtime voice for hands-busy work.** gpt-realtime over WebRTC with the CRAG graph exposed as a tool, so the model can only answer by calling it and speech stays grounded. Barge-in to say "next step".
 4. **Platform hardening.** APIM per-tenant quotas, Front Door WAF, private endpoints, and Content Safety *document* shields on retrieved passages (indirect prompt injection through uploaded manuals).

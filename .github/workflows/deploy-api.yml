@@ -5,7 +5,7 @@ name: deploy-api
 on:
   push:
     branches: [main]
-    paths: ["apps/api/**", ".github/workflows/deploy-api.yml"]
+    paths: ["apps/api/**", "!apps/api/eval/**", ".github/workflows/deploy-api.yml"]
   workflow_dispatch:
 
 concurrency:
