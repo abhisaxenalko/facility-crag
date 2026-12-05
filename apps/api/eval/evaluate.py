@@ -82,9 +82,21 @@ class _Usage:
 JUDGE_SLOTS = threading.BoundedSemaphore(int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "4")))
 
 
+async def _acquire_slot() -> None:
+    """Wait for a judge slot without occupying an executor thread.
+
+    Blocking in `asyncio.to_thread(JUDGE_SLOTS.acquire)` deadlocked on small machines: the event loop's
+    default executor has min(32, cpus + 4) threads (8 on a 4-vCPU GitHub runner). Rows waiting for a slot
+    filled every thread, so the rows that held a slot could never get a thread for their own
+    `to_thread` judge call, and no slot was ever released. Polling on the event loop keeps threads free."""
+    # An asyncio.Event can't be shared across the engine's threads and event loops, so poll.
+    while not JUDGE_SLOTS.acquire(blocking=False):  # noqa: ASYNC110
+        await asyncio.sleep(0.05)
+
+
 async def judge_call[T](make: Callable[[], Awaitable[T]], attempts: int = 5) -> T:
     for attempt in range(1, attempts + 1):
-        await asyncio.to_thread(JUDGE_SLOTS.acquire)
+        await _acquire_slot()
         try:
             return await make()
         except Exception as e:

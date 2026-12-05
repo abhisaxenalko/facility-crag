@@ -66,9 +66,11 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Run the pipeline once per golden question
+        timeout-minutes: 10 # about 2 min normally
         run: uv run python eval/run_pipeline.py --tenant "$EVAL_TENANT"
 
       - name: Score and gate
+        timeout-minutes: 15 # about 3-4 min normally; fail fast if the scoring engine hangs
         env:
           FAIL_UNDER: ${{ inputs.fail_under }}
         run: uv run python eval/evaluate.py --fail-under $FAIL_UNDER | tee eval-summary.txt
