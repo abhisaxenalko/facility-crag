@@ -311,9 +311,10 @@ The image is in **Container Registry (Basic)**, and logs go to **Log Analytics**
 
 ## 14. CI/CD: GitHub Actions with OIDC
 
-**Choice.** Two workflows:
-- **`deploy-api`** runs on changes to `apps/api/**`: tests, build, push `facility-api:<commit sha>`, update both apps, health check.
+**Choice.** Three workflows:
+- **`deploy-api`** runs on changes to `apps/api/**` (except `eval/`): tests, build, push `facility-api:<commit sha>`, update both apps, health check.
 - **`deploy-web`** runs on changes to `apps/web/**`: tests, build, upload.
+- **`eval`** runs on changes to the CRAG pipeline, model layer or evaluation code: scores the golden set against live Azure, and fails below the quality gates ([14](14-evaluation.md)).
 
 GitHub signs in to Azure as `id-fa-github` through a **federated credential**. There's no Azure password in GitHub.
 
@@ -321,13 +322,14 @@ GitHub signs in to Azure as `id-fa-github` through a **federated credential**. T
 - **Workload identity federation (OIDC).** For each run, GitHub issues a signed token that says *this is repo X, branch main*. Azure trusts it only if the **issuer, subject and audience** match the federated credential, and then gives a short-lived Azure token. There's no long-lived secret to leak or rotate.
 - **Immutable subject.** Your repo's subject includes numeric IDs (`repo:abhisaxenalko@100419022/facility-crag@1480815478:ref:refs/heads/main`). Renaming or deleting the repo, and someone recreating that name, can't inherit your Azure access.
 - **Branch-scoped trust.** Only runs on `main` can deploy. A pull request from a branch can run tests but can't sign in to Azure.
-- **A deployer with no data access.** `id-fa-github` has *AcrPush*, *Container Apps Contributor* on the two apps and *Reader* on the group. It can ship code but can't read documents, Cosmos DB or the models.
+- **Least privilege per job.** For deploying, `id-fa-github` has *AcrPush*, *Container Apps Contributor* on the two apps and *Reader* on the group. The evaluation workflow added three **read-only** data roles: *Cognitive Services OpenAI User*, *Search Index Data Reader* and *Cosmos DB Built-in Data Reader*. So it can now read knowledge chunks and tenant records, and spend model tokens, but it still can't change any data. Only runs on `main` of this repo can use it.
+- **Evaluation beside deployment, not in front of it.** A failed evaluation reports a quality drop but doesn't block a deploy. With one environment, blocking would leave a known-broken build unfixable; with staging and production, it becomes the gate between them.
 - **The test gate.** Lint, type checks and tests run first, and a failure stops the deploy.
 - **Immutable, traceable images.** Tagging with the commit SHA means every running container points to an exact commit. Rollback is "update the app to the previous SHA".
 - **Variables vs secrets.** The `VITE_*` values are compiled into the JavaScript that every visitor downloads, so they're public by nature and stored as *variables*. The Static Web Apps deployment token can overwrite your site, so it's a *secret*.
 - **Path filters and concurrency.** Only the changed part deploys, and two deploys of the same part never overlap.
 
-**Change it when.** You add environments: deploy to staging on merge, then to production on approval, using GitHub *environments*. Note that environments change the OIDC subject, so each one needs its own federated credential. You want infrastructure changes in the pipeline too: add Bicep or Terraform.
+**Change it when.** You add environments: deploy to staging on merge, then to production on approval, using GitHub *environments*. Note that environments change the OIDC subject, so each one needs its own federated credential. You want infrastructure changes in the pipeline too: add Bicep or Terraform. You want the deployer to have no data access at all again: give evaluation its own identity (for example `id-fa-eval`) with its own federated credential, and keep the data roles there.
 
 ---
 
@@ -366,7 +368,7 @@ GitHub signs in to Azure as `id-fa-github` through a **federated credential**. T
 | 11 | Local first | `az login` + Vite proxy | Separate "services right?" from "hosting right?" |
 | 12 | Hosting | Container Apps (0–2), SWA Free, ACR Basic | Scale to zero, KEDA, one image with two commands |
 | 13 | Image build | Docker on laptop, then GitHub runners | Build anywhere; ACR Tasks blocked on free credit |
-| 14 | CI/CD | GitHub Actions + OIDC, SHA tags | Federated identity, test gate, rollback |
+| 14 | CI/CD | GitHub Actions + OIDC, SHA tags, evaluation beside deployment | Federated identity, test gate, rollback, least privilege per job |
 | 15 | Cost & monitoring | Metrics, Cost analysis, budget | Usage ≠ cost; spans per node ready, App Insights next |
 
 Related reading:

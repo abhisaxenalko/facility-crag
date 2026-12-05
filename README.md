@@ -127,12 +127,12 @@ The judge is gpt-4.1-mini, reached through Entra ID.
 cd apps/api; uv sync --group eval; uv run python eval/run_pipeline.py; uv run python eval/evaluate.py
 ```
 
-First real run (15 questions, December 2026): **0.80 pass rate** (12 of 15), RAGAS Faithfulness 0.84, key-fact recall 0.87, citation validity 1.00, hit@8 1.00, abstention 14 of 15, 12 s mean latency, and about $0.35 per run. The three failures are real:
+First two real runs (15 questions, December 2026): **0.80 pass rate** (12 of 15) both times, RAGAS Faithfulness 0.84 then 0.76 (LLM judges vary between runs), key-fact recall 0.87 / 0.82, citation validity 1.00, hit@8 1.00, abstention 14 of 15, about 12 s per question and about $0.35 per run. The same three failures came up both times, and they're real:
 - q14, a model outside the guide, was answered instead of refused (an `ambiguous` verdict built on a single *partial* passage).
 - q07 lost the P1 / 1-hour rule in the refine step.
 - q08 never retrieved the escalation-contacts section.
 
-The metrics, the cost and the calibration caveats are in the [eval README](apps/api/eval/README.md). `.github/workflows/eval.yml` runs the harness with `--fail-under` on changes to the pipeline, its prompts or the LLM layer.
+The flow, the design choices and what the runs taught us are in [14 · Evaluation](docs/architecture/14-evaluation.md). Every metric's definition, the cost and the hand-check are in the [eval README](apps/api/eval/README.md). `.github/workflows/eval.yml` runs the harness with `--fail-under` on changes to the pipeline, its prompts or the LLM layer. It reports quality and doesn't block deploys.
 
 ## What's real vs. stubbed
 
@@ -166,6 +166,6 @@ The metrics, the cost and the calibration caveats are in the [eval README](apps/
 
 - `apps/api`: FastAPI + LangGraph API and ingestion worker ([README](apps/api/README.md))
 - `apps/web`: React + Fluent UI + MSAL single-page app
-- `docs/architecture`: one document per layer; [13](docs/architecture/13-multimodal-and-conversation.md) is the multimodal and conversation layer
+- `docs/architecture`: one document per layer; [13](docs/architecture/13-multimodal-and-conversation.md) is the multimodal and conversation layer, [14](docs/architecture/14-evaluation.md) is evaluation
 - `infra`: search index schema, tenant onboarding, Bicep for the multimodal resources
 - `samples/knowledge-base`: fictional manuals and test questions

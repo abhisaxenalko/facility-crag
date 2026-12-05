@@ -615,6 +615,29 @@ Original files are kept, so documents can be **re-indexed** after a chunking or 
 
 **Why have both.** Front-end and pipeline work needs fast feedback and costs nothing offline. The *same* CRAG code then runs against real services, so the fakes only replace I/O, never logic. The tests (42 API tests and the web tests) run in local mode.
 
+**Tests vs evaluation.** Local-mode tests check *behaviour*: routing, tenant isolation, security. They can't tell whether real answers are right, because the model is fake. That's measured separately, on real Azure.
+
+### Flow E: evaluation (measuring answer quality)
+
+`apps/api/eval/` runs the CRAG graph above, in `APP_MODE=azure`, on a 15-question golden set:
+- single-document, multi-document and badly worded questions;
+- out-of-scope questions, where the right result is a refusal.
+
+```mermaid
+flowchart LR
+    g[("golden.jsonl")] --> p["run_pipeline.py<br/>real CRAG graph + trace"] --> o[("outputs.jsonl")]
+    o --> e["evaluate.py: one run<br/>Foundry · RAGAS · CRAG checks"] --> r[("results + gates")]
+```
+
+It saves each answer with its passages, grades and strips, then scores them all in one `azure-ai-evaluation` run:
+- **Foundry judges:** Groundedness, Relevance, Retrieval.
+- **RAGAS:** Faithfulness, Response relevancy, Context precision and recall.
+- **Plain-code checks:** correct refusal, valid citations, the certified-technician flag, key facts, and whether the expected section was retrieved.
+
+**First results:** 0.80 pass rate (12 of 15) on two runs. The failures were an out-of-scope question answered instead of refused, facts lost in the refine step, and one section never retrieved. The plain-code checks caught all three; the LLM judges rated those answers as fine.
+
+Details and the reasons behind each choice: [14 · Evaluation](14-evaluation.md).
+
 ---
 
 ## 10. Known gaps and planned work
@@ -630,6 +653,8 @@ These are visible in the code today. They're design limits, not hidden bugs, but
 | Page images | Whole pages | Crop to Document Intelligence figure regions |
 | Legacy formats (`.doc`, `.xls`, `.ppt`, `.rtf`, `.msg`, `.eml`) | Accepted at upload, then **fail** in the worker with "requires conversion" | A LibreOffice conversion step (Phase 3). Until then, save as `.docx` / `.xlsx` / `.pdf` |
 | Confidence | Rule-based score | Calibrate against feedback outcomes |
+| Routing on weak evidence | One *partial* passage and no *relevant* one counts as `ambiguous` and gets an answer when external search is off (found by evaluation, q14) | Treat "partial only" as `incorrect`, so it rewrites and then refuses |
+| Evaluation | 15-question golden set, Foundry + RAGAS + code checks, CI workflow ([14](14-evaluation.md)) | Per-tenant golden sets, a different judge model, CRAG-vs-plain-RAG ablation |
 | Tracing | A span per graph node (`crag.<node>`) with the tenant ID, sent to Application Insights when it's configured | Token counts per span |
 | Duplicate messages | `message_id` is set for duplicate detection, but Service Bus **Basic** ignores it | Harmless today, because ingestion is idempotent; it becomes active on Standard |
 | Tenant changes | Cached per API replica, so onboarding needs a restart | Cache expiry or an invalidation event |
@@ -657,6 +682,7 @@ These are visible in the code today. They're design limits, not hidden bugs, but
 | Upload | Direct to Blob with write-only SAS, in batches | Valet key; the API never carries files |
 | Ingestion | Queue + idempotent worker, layout parsing, contextual chunks | Load leveling, safe retries, structure kept |
 | Feedback | Stored per tenant with outcome | Data to find knowledge gaps |
+| Evaluation | Golden set, run once and scored many ways: plain-code checks first, Foundry and RAGAS judges beside them | Measure what matters exactly; use LLM judges only for what code can't decide |
 | Conversation | Condense follow-ups from the last 6 turns; one Cosmos document per session with TTL | Standalone questions for search; retention for free |
 | Input modes | Voice through the API to AI Speech with a phrase list; photos into a structured observation | No secrets in the browser; domain terms recognised; the graph stays text-only |
 | Output modes | Real manual pages beside citations; a scripted voice of the verified answer; opt-in labelled illustrations | Ground truth first; nothing ungrounded is spoken |

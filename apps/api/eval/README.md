@@ -153,7 +153,7 @@ The only gate missed is `abstention_acc` (0.93 < 1.0), because of q14. With `--f
 
 `.github/workflows/eval.yml` runs on `workflow_dispatch`, and on pushes to `main` that touch `crag/**`, `config.py`, `llm/**` or `eval/**`. It signs in with the same OIDC variables as `deploy-api.yml` (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`). Then it runs both scripts with `--fail-under`, uploads `outputs.jsonl` and `results/` as an artifact, and adds the table to the run summary. `deploy-api.yml` now ignores `apps/api/eval/**`.
 
-The GitHub identity `id-fa-github` only has deploy roles today (AcrPush, Container Apps Contributor, Reader on the resource group). The eval job needs three more data-plane roles. **They are not assigned by this change.** Run these yourself if you want the workflow to work:
+Besides its deploy roles (AcrPush, Container Apps Contributor, Reader on the resource group), the GitHub identity `id-fa-github` needs three read-only data-plane roles for this job. They were assigned on 5 December 2026 with these commands:
 
 ```powershell
 $rg  = "rg-facilityassist-free"
@@ -167,8 +167,11 @@ az role assignment create --assignee-object-id $principal --assignee-principal-t
 $srch = az search service show -n srch-fa-rag-assist -g $rg --query id -o tsv
 az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role "Search Index Data Reader" --scope $srch
 
-# 3. Cosmos DB: read the tenant record (built-in Data Reader, data-plane RBAC)
-az cosmosdb sql role assignment create -a cosmos-fa-rag-assist -g $rg --principal-id $principal --role-definition-id 00000000-0000-0000-0000-000000000001 --scope "/dbs/facility"
+# 3. Cosmos DB: read the tenant record (built-in Data Reader, data-plane RBAC).
+#    Scope "/" (the account), not "/dbs/facility": the SDK reads account metadata first.
+az cosmosdb sql role assignment create -a cosmos-fa-rag-assist -g $rg --principal-id $principal --role-definition-id 00000000-0000-0000-0000-000000000001 --scope "/"
 ```
+
+If the job fails with "Tenant 'mytenant' not found in Cosmos", the Cosmos role is missing or scoped to the database only. The tenant lookup treats any read error as "not found".
 
 The federated credential that `deploy-api.yml` uses (branch `main`) also covers this workflow, because both jobs run on `main` without a GitHub environment. A `workflow_dispatch` from another branch would need its own federated credential.

@@ -15,7 +15,9 @@ Plain RAG trusts whatever retrieval returns. **Corrective RAG** grades the retri
 | ✅ | Stage streaming to the UI, confidence score, offline fake LLM for tests |
 | ✅ | OpenTelemetry span per node (`crag.<node>`) with tenant ID, no prompt content |
 | ✅ | Prompt Shields and moderation on the question (in the router, before the graph runs) |
-| 🔜 | Answer caching, Foundry evaluations in CI |
+| ✅ | Optional trace collector (passages, grades, strips, route) used by the evaluation harness; answers unchanged |
+| ✅ | Golden-set evaluation: Foundry + RAGAS + plain-code CRAG checks, with a CI workflow ([14](14-evaluation.md)) |
+| 🔜 | Answer caching; fixes for the evaluation's findings (q14 routing, refine losing facts) |
 
 ---
 
@@ -243,4 +245,18 @@ clamped to [0.05, 1.0]; insufficient = 0.10
 - the SSE endpoint emits `session … final` with a well-formed answer
 - a follow-up is condensed using the history; a photo fills in the asset model; a vision failure falls back to text (`tests/test_multimodal.py`)
 
-🔜 **Quality evaluation:** golden Q&A sets per asset class, run through Azure AI Foundry evaluators (groundedness, relevance, retrieval) as a CI quality gate.
+These tests check *behaviour* against a fake LLM. They say nothing about how good real answers are.
+
+## 8. Quality evaluation on real Azure
+
+✅ `apps/api/eval/` runs this graph on live Azure against a 15-question golden set and scores it in one run: Foundry judges, RAGAS, and plain-code CRAG checks. The full flow and choices are in [14 · Evaluation](14-evaluation.md). For the pipeline, the first runs found:
+
+| Finding | Node | Detail |
+|---|---|---|
+| An out-of-scope question was answered (q14) | **route after grade** | One *partial* passage and no *relevant* one gives `ambiguous`, which goes to refine and generate when external fallback is off. A "partial only" result should probably count as `incorrect` |
+| Key facts dropped (q07) | **refine** | The section was retrieved and graded relevant, but the strips left out the priority and contact sentences |
+| A section never retrieved (q08) | **retrieve** | The escalation-contacts section wasn't in the top 8 |
+| The rewrite node never ran | **rewrite** | Hybrid search found the right sections even for badly worded questions, so no verdict was `incorrect` |
+| The certified-technician flag is set for refrigerant only | **generate** | The prompt rule doesn't cover electrical isolation. A product decision, not yet a bug |
+
+🔜 Per-asset-class golden sets, a CRAG-vs-plain-RAG ablation, and a judge from a different model family.

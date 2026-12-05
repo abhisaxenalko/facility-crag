@@ -207,7 +207,7 @@ Blob (raw) → Event Grid → Service Bus queue → Container Apps Job workers (
 | 0–2 | ✅ Done and deployed (free-tier Azure, deploy on push to `main`) |
 | 3 | ✅ Mostly done: direct SAS upload, Service Bus worker, Document Intelligence, table-aware chunking, **PDF page images**. 🔜 Event Grid trigger, vision captions at ingestion, legacy format conversion |
 | 4 | ✅ Conversations stored in Cosmos (30-day TTL) with multi-turn memory and session reload; feedback captured. 🔜 History list page, analytics |
-| 5 | ✅ Content Safety (Prompt Shields, text and image moderation, fail closed). 🔜 Golden Q&A sets and Foundry evaluations in CI |
+| 5 | ✅ Content Safety (Prompt Shields, text and image moderation, fail closed). ✅ Golden-set evaluation (15 questions) with Foundry judges, RAGAS and plain-code CRAG checks, plus a CI workflow ([architecture/14](architecture/14-evaluation.md)); first runs: 0.80 pass rate. 🔜 Fix its findings, per-asset-class golden sets, safety evaluators and red-teaming |
 | 6 | 🟡 Bicep for the multimodal resources, OpenTelemetry spans per graph node, per-user rate limits. 🔜 APIM, Front Door/WAF, private endpoints |
 | 7 | 🟡 Pulled forward: **photo → nameplate/fault-code reading**, **voice in and out**, page images beside citations, opt-in AI illustrations. 🔜 PWA/offline, CMMS |
 

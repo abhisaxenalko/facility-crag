@@ -105,6 +105,16 @@ flowchart LR
     approve --> prod["deploy prod<br/>Container Apps revision,<br/>traffic split 10% → 100%"]
 ```
 
+**Built today (single environment):**
+
+| Workflow | Trigger | Does |
+|---|---|---|
+| ✅ `deploy-api.yml` | push to `main` under `apps/api/**` (not `apps/api/eval/**`) | ruff, mypy, pytest → build `facility-api:<sha>` → update API and worker → `/healthz` |
+| ✅ `deploy-web.yml` | push to `main` under `apps/web/**` | lint, typecheck, vitest → build → upload to the Static Web App |
+| ✅ `eval.yml` | push to `main` under `crag/**`, `config.py`, `llm/**`, `eval/**`, or by hand | Runs the golden set against live Azure and fails below the gates in `thresholds.json` ([14](14-evaluation.md)) |
+
+The evaluation workflow is the "evaluation gate" above in its first form. It runs **beside** deployment rather than before it: a failure reports a quality drop, but doesn't block or roll back a deploy. With separate `test` and `prod` environments, it becomes the gate between them. All three sign in as `id-fa-github` through OIDC; evaluation adds three read-only data roles (OpenAI User, Search Index Data Reader, Cosmos Data Reader at account scope).
+
 ## 5. Observability
 
 ```mermaid

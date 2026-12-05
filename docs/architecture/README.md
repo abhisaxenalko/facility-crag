@@ -21,6 +21,7 @@ This folder documents the system **one layer per file**. Each file explains how 
 | 11 | [Deployment choices explained](11-deployment-choices.md) | The *why* behind each deployment step: the choice, the core concept, why it fits, and when to choose differently |
 | 12 | [**How the RAG app works: architecture, flow and choices**](12-rag-architecture-and-flow.md) | The whole application end to end: sign-in, the CRAG question flow node by node, upload and ingestion, feedback, data, security, and the reason behind each design choice |
 | 13 | [**Multimodal and conversational turns**](13-multimodal-and-conversation.md) | Voice in/out (Azure AI Speech), photo input (vision → structured observation), page images and AI illustrations, conversation memory, Content Safety, and why each is built that way |
+| 14 | [**Evaluation: golden set, Foundry, RAGAS and CRAG checks**](14-evaluation.md) | How answer quality is measured: the golden set, the run-once-score-many flow, what each metric means, design choices, results so far, and the CI workflow and its roles |
 
 The product plan, phases and risks are in [../PLAN.md](../PLAN.md).
 

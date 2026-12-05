@@ -605,7 +605,7 @@ Two GitHub Actions workflows replace D6–D8 after the first deployment:
 
 | Workflow | Runs when a push to `main` changes | What it does |
 |---|---|---|
-| [`deploy-api.yml`](../../.github/workflows/deploy-api.yml) | `apps/api/**` | ruff, mypy, pytest → Docker build on the runner → push `facility-api:<commit sha>` → update **both** Container Apps → `/healthz` check |
+| [`deploy-api.yml`](../../.github/workflows/deploy-api.yml) | `apps/api/**` (except `apps/api/eval/**`) | ruff, mypy, pytest → Docker build on the runner → push `facility-api:<commit sha>` → update **both** Container Apps → `/healthz` check |
 | [`deploy-web.yml`](../../.github/workflows/deploy-web.yml) | `apps/web/**` | lint, typecheck, vitest → `npm run build` → upload to the Static Web App |
 
 A failing test stops the deployment. Both workflows can also be started by hand: **GitHub → Actions → the workflow → Run workflow**.
@@ -654,6 +654,37 @@ For the front end, revert the commit and push; the workflow redeploys the old ve
 
 > **Production note.** This hosting setup is fine for pilots. Before real customers, move the data services off their free tiers and work through [09 step 18](09-deploy-to-azure.md#step-18--harden-for-production).
 
+### D13 · Evaluation workflow (optional)
+
+[`eval.yml`](../../.github/workflows/eval.yml) runs the 15-question golden set against your live Azure resources and fails if quality drops below the gates in `apps/api/eval/thresholds.json`. It runs on pushes to `main` that change the CRAG pipeline, `config.py`, the LLM layer or `apps/api/eval/`, or by hand. It costs about $0.35 per run and **doesn't block deploys**. What it measures and why: [14 · Evaluation](14-evaluation.md).
+
+It uses the same `id-fa-github` identity and federated credential as D12, plus three **read-only** data roles:
+
+```bash
+GH_PRINCIPAL=$(az identity show -n id-fa-github -g $RG --query principalId -o tsv)
+
+# Model calls (pipeline and judge)
+az role assignment create --assignee-object-id $GH_PRINCIPAL --assignee-principal-type ServicePrincipal \
+  --role "Cognitive Services OpenAI User" --scope $AOAI_ID
+
+# Query the index
+az role assignment create --assignee-object-id $GH_PRINCIPAL --assignee-principal-type ServicePrincipal \
+  --role "Search Index Data Reader" --scope $(az search service show -n $SEARCH -g $RG --query id -o tsv)
+
+# Read the tenant record. Scope "/" (the whole account): the SDK reads account metadata first,
+# so a database-scoped assignment fails with "Tenant 'mytenant' not found"
+az cosmosdb sql role assignment create -a $COSMOS -g $RG --principal-id $GH_PRINCIPAL \
+  --role-definition-id 00000000-0000-0000-0000-000000000001 --scope "/"
+```
+
+**Check:** GitHub → **Actions → eval → Run workflow**. The run page shows the summary table, and the outputs and results are attached as an artifact. Until the pipeline fixes listed in [14 §7](14-evaluation.md#7-next-steps) land, expect it to fail the abstention gate (q14).
+
+To run it on your laptop instead (your own `az login` already has these roles from step 10):
+
+```powershell
+cd apps/api; uv sync --group eval; uv run python eval/run_pipeline.py; uv run python eval/evaluate.py
+```
+
 ## 5. Troubleshooting (free-tier specific)
 
 The [full troubleshooting table](09-deploy-to-azure.md#troubleshooting) also applies. These are the extra cases:
@@ -673,6 +704,7 @@ The [full troubleshooting table](09-deploy-to-azure.md#troubleshooting) also app
 | API logs: 403 from Cosmos, Storage, Search or Service Bus | Your own role missing or not yet applied | Step 10. Wait 10 minutes |
 | Deployed app: the first request after idle is slow, or the browser shows a network error once | Cold start while the API scales up from zero | Retry after about 30 seconds. Use `--min-replicas 1` on demo days (D11) |
 | `az acr build` fails with `TasksOperationsNotAllowed` | ACR Tasks are unavailable on some free-credit subscriptions | Build with Docker and push (D6, option 2) |
+| Evaluation workflow fails with "Tenant 'mytenant' not found in Cosmos" | `id-fa-github` has no Cosmos data role, or one scoped to the database only | Assign Cosmos DB Built-in Data Reader with `--scope "/"` (D13), then re-run |
 | "Free tier is already used" (Cosmos) or "only one free service" (Search) | One free instance per subscription | Reuse or delete the existing one |
 
 ## 6. Moving up to the full deployment later
